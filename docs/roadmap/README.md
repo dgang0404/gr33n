@@ -6,7 +6,8 @@ closure tests) — but you never need to read all 200+ of them to understand
 where the project is or where it's going. That's what this page is for.
 
 **Status:** every phase below is **shipped on `main`** unless marked
-otherwise. No active fire — next up is LED / blink-light validation or product backlog.
+otherwise. Phase 218 is proposed for the first live tent; hardware qualification
+and LED / blink-light validation precede unattended crop control.
 
 For what the app actually *does* today, read the [README](../../README.md).
 This page is history + direction, not features.
@@ -45,10 +46,15 @@ the description here is meant to be enough on its own.
 
 ## What's next
 
-1. **LED / blink-light validation** on Farm A (seed already has lighting schedules).  
+1. **Phase 218: first live tent (proposed, not shipped).** Reuse the existing Pi 4,
+   qualify plug-in sensors and local smart sockets, and validate appliance safety
+   before expanding to three tents. Parts shortlist and purchase gates:
+   [Phase 218 plan](../plans/phase_218_first_live_tent.plan.md).
+
+2. **LED / blink-light validation** on Farm A (seed already has lighting schedules).
    Runbook: [`docs/pi-light-simulation-runbook.md`](../pi-light-simulation-runbook.md).
 
-2. Auth hardening or product backlog:  
+3. Auth hardening or product backlog:
    [`docs/plans/product_backlog_operator_runtime.plan.md`](../plans/product_backlog_operator_runtime.plan.md).
 
 **Rule of thumb (from 213):** change code CI audits → fix the gate in the same change.

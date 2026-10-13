@@ -8,6 +8,10 @@ Format: coarse era blocks for early history, then per-phase entries from Phase 1
 
 ## Unreleased
 
+### Licensing
+
+- **2026-09-29:** adopt GNU Affero General Public License version 3 only (`AGPL-3.0-only`), replacing the GPL v3 license text to align with the maintainer's AGPL intent. Clarify permitted commercial hosting and sales, modified-network source offers, and the distinction between software and users' farm data. Rights already granted under earlier releases are not revoked; third-party licenses are unchanged.
+
 ### Bug fixes
 
 - Zone **How it connects** pipeline links now navigate (sensors → comfort → automation → controls → device); hover still highlights the sidebar tab

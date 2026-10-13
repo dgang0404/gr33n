@@ -2,7 +2,7 @@
 
 An open-source **farm operating system** for homesteads, market gardens, and small commercial grows — sensors, zones, fertigation, lighting, tasks, costs, and a local AI copilot in one dashboard you run on your LAN.
 
-[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.25+-00ADD8?logo=go)](https://go.dev)
 [![Vue](https://img.shields.io/badge/Vue-3-4FC08D?logo=vue.js)](https://vuejs.org)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-14+-336791?logo=postgresql)](https://postgresql.org)
@@ -856,15 +856,19 @@ Read **[docs/roadmap/README.md](docs/roadmap/README.md)** — one page, every sh
 
 The commons is shared knowledge, shared code, and shared resilience — the village well and the seed bank, carried into software.
 
-gr33n is meant to stay **free to use, fork, and rebuild** under AGPL. If you run it as a service, modifications flow back to the community — that keeps the tool trustworthy for the people who depend on it.
+gr33n is meant to stay **free to use, fork, and rebuild** under AGPL. Users of a modified network-hosted version must be offered its corresponding source code, so they can inspect, adapt, and share the software they depend on.
 
 ---
 
 ## License
 
-**GNU Affero General Public License v3.0 (AGPL-3.0)**
+**GNU Affero General Public License version 3 only (`AGPL-3.0-only`).** See [LICENSE](LICENSE) for the full terms. Third-party components retain their own licenses.
 
-Use it. Fork it. Share it.
-If you run it as a service — cloud, SaaS, or otherwise — you must release your modifications back to the community.
+- **Use, modify, and share:** individuals and companies may use gr33n. Selling copies, paid hosting, installation, and support are permitted, subject to the license. Distribution of covered software carries source-code and license-preservation obligations.
+- **Modified cloud or network deployments:** if you modify gr33n and users interact with that version remotely over a network, you must prominently offer all those users access to its complete Corresponding Source at no charge under the applicable license terms. This includes the covered modifications and required build/install scripts, not just a link to the unchanged upstream repository.
+- **No mandatory upstream contribution:** a public GitHub/Gitee fork or pull request is not required. Users receiving the source retain the license's rights to modify and redistribute it.
+- **Your farm data stays separate:** records, readings, photos, and independently authored field guides you enter or upload do not become AGPL-licensed merely through use of gr33n. Content shipped in this repository remains subject to its applicable license notices; this does not grant rights to third-party content.
+
+**Licensing update (2026-09-29):** the maintainer selected AGPL v3 to align the license file with the project's stated intent. Earlier revisions contained GPL v3 text despite AGPL references in the README. This update does not revoke any rights already granted under earlier releases.
 
 Built by farmers, hackers, and friends — for soil, sunlight, and tools that stay yours.

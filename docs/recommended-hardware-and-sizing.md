@@ -11,6 +11,56 @@
 
 ---
 
+## First live tent: purchase gate
+
+**Selected setup: a dedicated mini PC plus the existing Pi 4 (8 GB).** The
+operator wants an HP EliteDesk or similar computer for PostgreSQL, the API,
+automation worker and serving the built frontend. The Pi is **edge-only**:
+HAT sensors, actuator execution and its local offline queue. Do not install
+the farm database or frontend server on the Pi for this deployment.
+
+**Buying target:** a refurbished **HP EliteDesk 800 G4/G5 Mini**, Core i5
+(for example i5-8500T / i5-9500T respectively), **32 GB RAM** and a **500 GB
+NVMe SSD**. **16 GB RAM** is a budget starting point; 1 TB storage is optional
+for more photo/history headroom. Comparable Lenovo ThinkCentre Tiny or Dell
+OptiPlex Micro configurations are alternatives. These are sizing candidates,
+not tested listings: verify the exact CPU, RAM upgrade support, SSD condition,
+included power adapter, wired Ethernet and unlocked firmware before purchase.
+
+Use a supported 64-bit Linux installation on the server, built static UI
+instead of Vite dev mode, and Ethernet between the server and Pi via the LAN.
+Start with `AI_ENABLED=false`; this mini-PC spec is for farm services, not fast
+local Guardian inference. Add a separate LAN inference host later if needed.
+Keep backups off the server and qualify UPS power for the server/Pi/network.
+Validate deployment, recovery and a supervised soak before unattended operation.
+
+The [Phase 218 first-live-tent plan](plans/phase_218_first_live_tent.plan.md)
+contains the mini-PC-plus-Pi parts shortlist, assessment of the photographed lights
+and BSD01 sockets, purchase gates, and the path from one tent to three and then
+outdoor irrigation. **Proposed, not shipped:** plug-in sensor drivers, smart
+sockets, and appliance safety controls still need implementation and validation.
+
+The current [Pi client](../pi_client/gr33n_client.py) implements GPIO and relay-HAT
+on/off control; it does not provide a smart-socket or light-brightness driver.
+The [Sequent guide](pi-sequent-hat-setup.md) describes terminal-wired hardware,
+not a ready-made mains socket system. Its additional input-card suggestions
+must not be read as implemented sensor-driver support.
+
+**Live-hardware blocker:** `SensorReader` can substitute fixed mock readings
+when a hardware backend is unavailable; `RelayHATActuatorController` can update
+its reported state when the I2C backend is unavailable. Require explicit
+simulation mode, missing-hardware faults, and verified command outcomes before
+unattended automation. Offline telemetry buffering is not an autonomous local
+scheduler or a compressor safety interlock.
+
+For plug-and-play operation, keep mains appliances on enclosed, appropriately
+certified switching products. Do not connect appliance mains wiring to a bare
+HAT or treat an ordinary smart socket as an LED dimmer. Check exact socket
+protocol, motor/LED load ratings, appliance restart behavior, and the light
+manufacturer's controller compatibility before buying interfaces.
+
+---
+
 ## Short answer: will it feel laggy?
 
 **Yes, on underpowered hardware — especially the LLM step, not the RAG search.**

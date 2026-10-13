@@ -77,4 +77,6 @@ See [SECURITY.md](SECURITY.md). Do not commit secrets, real `.env` files, or pro
 
 ## License
 
-Contributions are accepted under the same [AGPL v3](LICENSE) as the project.
+Contributions are accepted under the same [GNU Affero General Public License version 3 only](LICENSE) (`AGPL-3.0-only`) as the project. Submit only material you have the right to contribute under these terms, and preserve third-party license notices.
+
+See the [README license summary](README.md#license) for commercial use, modified network deployments, and the distinction between program code and users' farm data. Contributions do not require assigning copyright to the maintainer.
