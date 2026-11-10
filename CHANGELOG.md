@@ -14,6 +14,7 @@ Format: coarse era blocks for early history, then per-phase entries from Phase 1
 
 ### Bug fixes
 
+- Registration UI now submits invitation codes and updates the active user identity. Deployment examples use neutral addresses and distinguish hosting, hardware and AI choices; headless bootstrap remains gated on migration baseline/history review.
 - An unavailable optional LLM backend no longer prevents core API/automation startup. API shutdown now cancels background loops and allows a bounded HTTP drain.
 - Pi actuator dispatch rejects unsupported drivers and actuator IDs belonging to another queue device. Controller-only edge installations now report heartbeat/offline status without requiring an attached actuator.
 - Update vulnerable Go/UI dependencies, bound HTTP request reads and login-rate-limit memory, constrain query JWTs to sensor streams, and bind newly created development PostgreSQL containers to loopback. JSON requests now have a 2 MiB limit; other request bodies have a 32 MiB ceiling.

@@ -1,19 +1,39 @@
 # gr33n 🌱
 
-An open-source **farm operating system** for homesteads, market gardens, and small commercial grows — sensors, zones, fertigation, lighting, tasks, costs, and a local AI copilot in one dashboard you run on your LAN.
+An open-source **farm operating system** for homesteads, market gardens, and small commercial grows — sensors, zones, fertigation, lighting, tasks, costs, and an optional AI copilot. Run it on your farm, in the cloud, or across both: choose the deployment that fits your operation.
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
-[![Go](https://img.shields.io/badge/Go-1.25+-00ADD8?logo=go)](https://go.dev)
+[![Go](https://img.shields.io/badge/Go-1.26.5+-00ADD8?logo=go)](https://go.dev)
 [![Vue](https://img.shields.io/badge/Vue-3-4FC08D?logo=vue.js)](https://vuejs.org)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-14+-336791?logo=postgresql)](https://postgresql.org)
 
 **Today** opens to a visual farm map — zone tiles over your layout photo, what needs attention first, sunrise/sunset, and a farm pulse (next water, active runs, device health). Drill into any zone for a **grow cockpit** (water, light, climate) without hopping through admin screens. **Farm Guardian** answers questions grounded in your live data and can **propose** actions — acknowledge an alert, create a task, adjust a schedule — but nothing writes until you **Confirm**. Sensors stream over SSE; Raspberry Pis and MQTT microcontrollers execute relay commands; automation rules and photoperiod schedules run whether or not anyone is chatting.
 
-Everything works on your network. The internet is optional — not required for daily operation, Guardian against a local Ollama model, or Pi edge control.
+The architecture separates farm services, edge hardware, and AI inference so they can run where you need them. A local deployment can operate without outside internet; a cloud or hybrid deployment uses the connections its chosen services require. Neither cloud hosting nor local AI hardware is mandatory.
 
-**Status:** actively developed; everything below is shipped on `main`. Full history: [roadmap](docs/roadmap/README.md).
+**Status:** actively developed. Feature descriptions below cover shipped functionality; deployment patterns still require configuration and qualification of the selected infrastructure, inference provider, and hardware. Full history: [roadmap](docs/roadmap/README.md).
 
 **Start here:** [**What's in the box**](docs/current-state.md) · [First session after clone](docs/first-session-after-clone.md) · [Operator tour](docs/operator-tour.md) · [CHANGELOG](CHANGELOG.md)
+
+---
+
+## Deployment Options
+
+gr33n's PostgreSQL database, Go API/automation worker, Vue frontend, Pi edge clients, and inference endpoints are separate components. They do not all need to share a machine or location.
+
+| Deployment | Typical arrangement | Connection requirements |
+|------------|---------------------|-------------------------|
+| **On-farm / intranet** | Farm services on a local server; edge clients near equipment; optional local inference | Core workflows can stay on the LAN when all required services are local. Optional cloud features need internet. |
+| **Cloud-hosted** | Frontend, API/worker and compatible PostgreSQL hosted remotely; physical sensors and actuators remain at the farm | Browsers and edge clients need a secure connection to the hosted API. Cloud hosting does not move physical I/O into the cloud. |
+| **Hybrid** | Place components independently: for example, on-farm controls with cloud inference, or a cloud API with farm-side edge clients | Only the paths to remote services require WAN access. An unavailable remote dependency affects the functions that use it. |
+
+**AI is a separate choice:** use a compatible local, LAN-hosted, or cloud-hosted inference service, or disable AI with `AI_ENABLED=false`. Guardian uses configured inference endpoints; provider/model compatibility and Ollama-specific management features must be checked for the chosen backend. Cloud inference can avoid buying a local GPU, but needs internet and may send farm context to that provider.
+
+**Hardware is also a choice:** use supported wired/HAT, wireless, or mixed devices. Compatibility depends on implemented drivers and qualified equipment, not on a product simply being labelled Wi-Fi or Raspberry Pi compatible.
+
+For deployment, start with [INSTALL.md](INSTALL.md) and [environment configuration](docs/environment-variables.md). Cloud and remote-access deployments need production authentication, HTTPS or an appropriately secured private network, protected credentials, backups, and a PostgreSQL service supporting the required extensions. Keep the database and equipment-control interfaces private. These are deployment patterns, not a promise of one-click compatibility with every hosting provider.
+
+Offline resilience remains useful in every arrangement, but buffered telemetry is not an independent edge scheduler. If the farm loses its connection to a cloud API, server-originated commands cannot reach the edge; define and test safe per-device outage behavior before unattended use.
 
 ---
 
@@ -53,15 +73,15 @@ Everything works on your network. The internet is optional — not required for 
 
 Push-to-talk in the field (or type): *"Is my humidity high?" · "What's this leaf discoloration?" · "Create a task to check the dehumidifier."*
 
-Guardian layers three knowledge sources: **local Llama** (Ollama — you pick the model in-app), your farm's **RAG corpus** (ingested docs, field guides, platform playbooks), and a **live snapshot** (zones, cycles, unread alerts, sensor readings).
+Guardian combines a **configured LLM inference service**, your farm's **RAG corpus** (ingested docs, field guides, platform playbooks), and a **live snapshot** (zones, cycles, unread alerts, sensor readings). Chat uses `LLM_BASE_URL` / `LLM_MODEL`, with `LLM_API_KEY` where required; embeddings can use a separate endpoint. Ollama is one supported deployment path, not a requirement to buy local inference hardware. Qualify remote endpoint compatibility and the farm data shared with it; Ollama model-pull and power-management controls do not apply to every provider.
 
 **Read tools** — Zone/plant/alert lookup, lighting summaries, greenhouse climate, crop target lookup, fertigation state.
 
 **Write proposals** — Guardian suggests; you **Confirm**. Ack alerts, create tasks, start grow runs, adjust EC targets, pause schedules, pulse pumps, deploy shade — all audit-logged. **Refine** corrects title, zone, or due date in the same session ([Phases 183–187](docs/current-state.md#sit-in-arc--guardian-ux--knowledge--task-revise-phases-179187--shipped)). **Pending inbox** at `/chat?tab=pending` for proposals waiting on you.
 
-**Guardian power states** — On solar or metered sites: **Awaken now** / **Rest now**, optional **auto-rest** after idle (`GUARDIAN_AUTO_DORMANT_MINUTES`), admin `./scripts/guardian-power.sh sleep|wake` for full Ollama stop. Readiness UI with druid art in Settings.
+**Guardian power states** — For Ollama-managed deployments, especially solar or metered sites: **Awaken now** / **Rest now**, optional **auto-rest** after idle (`GUARDIAN_AUTO_DORMANT_MINUTES`), admin `./scripts/guardian-power.sh sleep|wake` for full Ollama stop. These controls are backend-specific, not cloud-provider lifecycle management. Readiness UI with druid art in Settings.
 
-**Offline field mode** — Guided procedures, safety hard-stops, static checklists when Ollama is down; push-to-talk + optional voice readback for hands-free work ([operator tour §6d](docs/operator-tour.md#6d-first-field-install-with-guardian-offline-phase-37)).
+**Field fallback mode** — Guided procedures, safety hard-stops and static checklists when inference is unavailable; this is not offline LLM chat. Push-to-talk + optional voice readback support hands-free work where their dependencies are available ([operator tour §6d](docs/operator-tour.md#6d-first-field-install-with-guardian-offline-phase-37)).
 
 ### Run the business side
 
@@ -75,21 +95,21 @@ Guardian layers three knowledge sources: **local Llama** (Ollama — you pick th
 
 ### Works where you actually grow
 
-**Offline-first PWA** — Install from browser; cached readings when wifi drops; task writes queue locally; Pi buffers commands; auto-sync on reconnect.
+**Installable PWA with offline resilience** — Cached views and queued task writes help when the API is unreachable. The Pi separately buffers sensor readings for later delivery; neither cache guarantees that new actuator commands can execute during an API or network outage.
 
 **Modular domains** — Enable crops, natural farming, animals, aquaponics per farm via `gr33ncore.farm_active_modules` — use what you need.
 
-**No mandatory cloud** — Core operation, Guardian against local Ollama, and Pi control all run LAN-only. Internet only needed for pulling new models, optional Commons sync, and software updates. Full breakdown: [connectivity-requirements.md](docs/connectivity-requirements.md).
+**Choose your dependencies** — Local, cloud and hybrid layouts are all valid. Local services can continue through a WAN outage; remote APIs, cloud inference, forecasts and optional data sharing need their respective connections. For the feature-by-feature breakdown, see [connectivity-requirements.md](docs/connectivity-requirements.md).
 
-| Capability | Offline? | Mobile? | Multi-user? | Automation? |
+| Capability | Connectivity / resilience | Mobile? | Multi-user? | Automation? |
 |------------|----------|---------|-------------|-------------|
-| Today + zone cockpits | ✅ (cached) | ✅ (PWA + quick actions) | ✅ | — |
-| Sensors & alerts | ✅ (cached) | ✅ | ✅ | ✅ (rules) |
-| Schedules, lighting, fertigation | ✅ (Pi queue) | ✅ | ✅ (RBAC) | ✅ |
-| Guardian chat | ❌ (needs local LLM) | ✅ (voice) | ✅ | ✅ (propose→confirm) |
-| Tasks | ✅ (queued) | ✅ | ✅ | — |
-| Costs & receipts | ❌ | ✅ | ✅ | — |
-| Crop cycles & analytics | ❌ | ✅ | ✅ | ✅ (stage advance) |
+| Today + zone cockpits | API for live data; cached views during interruption | ✅ (PWA + quick actions) | ✅ | — |
+| Sensors & alerts | API for live alerts; Pi buffers readings while disconnected | ✅ | ✅ | ✅ (rules) |
+| Schedules, lighting, fertigation | Running API/worker and reachable edge hardware | ✅ | ✅ (RBAC) | ✅ |
+| Guardian chat | Reachable API and configured inference service; WAN if remote | ✅ (voice) | ✅ | ✅ (propose→confirm) |
+| Tasks | API, with browser create/status queue during interruption | ✅ | ✅ | — |
+| Costs & receipts | Reachable API and configured file storage | ✅ | ✅ | — |
+| Crop cycles & analytics | Reachable API | ✅ | ✅ | ✅ (stage advance) |
 
 After `git pull`, restart the API (`make dev-auth-test` or `make run-auth-test`) so new routes register. DB: `make migrate` on existing installs. See [upgrade guide](docs/upgrade-guide.md).
 
@@ -115,9 +135,9 @@ Full walkthrough: [operator tour](docs/operator-tour.md).
 
 ## What Is gr33n?
 
-gr33n is a modular farm management system — PostgreSQL schemas, Go APIs, Vue dashboards, and Raspberry Pi edge clients — built so **your farm data stays with you**: inspectable, forkable, and runnable without a mandatory cloud account.
+gr33n is a modular farm management system — PostgreSQL schemas, Go APIs, Vue dashboards, and Raspberry Pi edge clients — built so **you choose where your farm services and data live**. It is inspectable, forkable, and self-hostable on your infrastructure, including cloud infrastructure you select, without a mandatory gr33n vendor account.
 
-The through-line is practical: one system for **seeing** the farm (Today + zones), **running** it (automation + edge hardware), **growing** it (crop catalog + fertigation + lighting), and **understanding** it (Guardian + Help Library) — with every write gated by human confirmation.
+The through-line is practical: one system for **seeing** the farm (Today + zones), **running** it (automation + edge hardware), **growing** it (crop catalog + fertigation + lighting), and **understanding** it (Guardian + Help Library). Guardian-proposed writes require human confirmation; configured schedules and rules run independently of chat.
 
 ---
 
@@ -125,12 +145,12 @@ The through-line is practical: one system for **seeing** the farm (Today + zones
 
 Growers produce rich, useful records every day — sensor readings, feeding logs, crop notes, labor, recipes. Too often that work lives in software you cannot audit, on servers you do not control, under terms that can change without warning.
 
-gr33n offers a different default:
+gr33n offers control over those choices:
 
-- **Local-first** — core operation works on your network; internet is optional, not required.
+- **Deployment choice** — run on-farm, in the cloud, or in a hybrid layout; understand and test the dependencies of the arrangement you choose.
 - **Transparent** — AGPL source, documented schemas, no hidden check-in for day-to-day farm work.
 - **Modular** — enable only the domains you need (crops, natural farming, animals, aquaponics, …).
-- **Built for people who touch soil** — operators, tinkerers, and off-grid installs welcome.
+- **Built for people who touch soil** — operators, tinkerers, cloud-hosted farms and off-grid installs welcome.
 
 ### Product tiers
 
@@ -146,9 +166,9 @@ Two foundational milestones stay called out here because closure tests guard the
 - **Phase 45 — Farmer-ready v1** (shipped): farmer validation sit-in and whole-app polish. Dry-run results: [`docs/workstreams/sit-in-45-dry-run-log.md`](docs/workstreams/sit-in-45-dry-run-log.md); plan: [`docs/plans/archive/phase_45_farmer_validation_whole_app_polish.plan.md`](docs/plans/archive/phase_45_farmer_validation_whole_app_polish.plan.md).
 - **Phase 46 — Guardian LLM tool proposals** (shipped, hybrid C): the LLM can open change-request cards behind the `GUARDIAN_LLM_PROPOSALS` flag. Plan: [`docs/plans/archive/phase_46_guardian_llm_tool_proposals.plan.md`](docs/plans/archive/phase_46_guardian_llm_tool_proposals.plan.md); guard: `ui/src/__tests__/phase-46-closure.test.js`.
 
-### 🔌 What Does "Don't Call Home" Mean?
+### 🔌 Provider Choice and Data Control
 
-gr33n will never require a permanent internet connection, forced login, or hidden check-in with third-party servers. Whether you're on an island, a mountaintop, or a mesh-netted greenhouse, gr33n works where you live, without compromise.
+gr33n does not require a central vendor control plane to run the farm. That does not prohibit cloud hosting, cloud AI, or integrations you deliberately choose. Those services have their own network, account, cost and data-handling requirements; choose them explicitly. Production gr33n deployments still require authentication, and using remote inference may send farm context outside your deployment.
 
 ### 🌿 Hooking up a real grow?
 
@@ -156,7 +176,7 @@ Demo seed ≠ your room. Before Guardian or automation touches live plants, read
 
 ### ⏰ Automation: Rules & Schedules
 
-gr33n runs autonomous **schedules** and **rules** on a task worker. You define them once, they run forever (until you disable):
+gr33n runs autonomous **schedules** and **rules** on a task worker. Once configured, they run while the worker and required services/hardware are available, until paused or disabled:
 
 | Type | Example | Execution |
 |------|---------|-----------|
@@ -168,21 +188,21 @@ All automation is **audited** (task worker logs every execution). You can pause/
 
 **Guardian integration:** Guardian can suggest pausing a rule ("Humidity is high; pause exhaust rule for now?") or creating a new schedule on the fly. You Confirm, it updates the automation, and schedules re-load automatically.
 
-### 🌐 Offline-First: Work Anywhere
+### 🌐 Connectivity and Recovery
 
-gr33n is designed for connectivity interruptions. Core workflows stay functional without internet:
+No outside internet and no connection to the API are different conditions. With an on-farm API and local dependencies, a WAN outage need not interrupt core workflows. With a cloud API, a farm-side WAN outage disconnects edge clients from that API. A browser losing its connection has a narrower set of cached and queued capabilities:
 
-| What | When Offline | When Back Online |
+| What | During a required-service interruption | After reconnection |
 |-----|--------------|------------------|
-| **Sensor readings** | Cached in-memory, shown on dashboard | Synced to Postgres; time-series rebuilt |
-| **Tasks** | Create/status-update queued locally in SQLite (`offline_queue.db`) | Auto-synced; conflict resolution offered if edited elsewhere |
-| **Actuator commands** | Queued locally on Pi as `pending_command` | Pi syncs, applies any new commands |
-| **Guardian chat** | ❌ Unavailable (needs LLM / Ollama running) | Restored when Ollama is up; tap **Awaken now** in Settings |
-| **Dashboard** | Shows last-known state + local queued actions | Real-time updates resume |
+| **Sensor readings** | Pi queues readings if the API is unreachable; dashboard values may be stale | Queued readings are delivered to the API |
+| **Tasks** | Browser queues supported create/status updates | Writes retry; rejected/conflicting items need review |
+| **Actuator commands** | New server commands need a working server-to-edge path; do not assume independent edge scheduling | Reconcile state and command expiry; never assume stale ON commands are safe to replay |
+| **Guardian chat** | Unavailable if the API or selected inference endpoint is unreachable; local inference can remain available during WAN loss | Resumes when required services return; Ollama-specific controls apply only to that backend |
+| **Dashboard** | Cached/last-known views where available, not proof of current physical state | Live API data resumes |
 
 **PWA install:** Install gr33n from your browser (iOS/Android/desktop) — gives you offline persistence + icons + notification support. Queued writes are shown with a "⏳ pending sync" indicator until confirmed on the server.
 
-**Phase 12 feature:** The offline queue is explicitly scoped to Tasks (create/status update). For sensors/actuators, the Pi client manages its own offline buffer (`pi_client/offline_queue.db` SQLite) and syncs on reconnect.
+**Phase 12 feature:** The browser write queue is explicitly scoped to Tasks (create/status update). The Pi has a separate SQLite telemetry queue at its configured `offline_queue_path`; it is not an offline automation engine or a guarantee of safe actuator recovery.
 
 ### 👥 Roles & Permissions (RBAC)
 
@@ -213,7 +233,9 @@ Exact checks live in `internal/farmauthz`. See [`docs/audit-events-operator-play
 
 - **Modularity** — Each ag domain (crops, animals, natural-farming inputs, IoT sensors) lives in its own schema. Use what you need, prune the rest. Enable modules per-farm via `gr33ncore.farm_active_modules`.
 
-- **Connectivity Optional** — Works offline, intranet-only, or online. Supports Supabase or bare-metal Postgres with TimescaleDB/PostGIS.
+- **Deployment Flexibility** — On-farm, cloud-hosted and hybrid layouts are valid. Place the API, compatible PostgreSQL, storage and inference where they fit; keep physical I/O at the edge and qualify connectivity and recovery for the chosen topology.
+
+- **Hardware and AI Choice** — Supported HAT/wired, wireless and mixed hardware paths are options, not a mandatory hierarchy. Use compatible local or remote inference, or no AI; no local GPU purchase is required by the core platform.
 
 - **Automation-Ready** — Schedule tasks, trigger actuators, run AI models — or run it all manually. Your tech, your tempo.
 
@@ -225,7 +247,7 @@ Exact checks live in `internal/farmauthz`. See [`docs/audit-events-operator-play
 
 | Layer | Technology |
 |-------|-----------|
-| API | Go 1.25 · `net/http` stdlib |
+| API | Go 1.26.5+ · `net/http` stdlib |
 | Database | PostgreSQL 14+ · TimescaleDB · PostGIS |
 | Query layer | sqlc (generated — do not edit `internal/db/`) |
 | Frontend | Vue 3 · Vite · Pinia · Tailwind CSS |

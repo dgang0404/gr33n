@@ -54,8 +54,31 @@ the description here is meant to be enough on its own.
 2. **LED / blink-light validation** on Farm A (seed already has lighting schedules).
    Runbook: [`docs/pi-light-simulation-runbook.md`](../pi-light-simulation-runbook.md).
 
-3. Auth hardening or product backlog:
-   [`docs/plans/product_backlog_operator_runtime.plan.md`](../plans/product_backlog_operator_runtime.plan.md).
+3. **Phases 219-225: active implementation, not shipped.** Local feature branches
+   are stacked in the order below. Each includes its predecessors; the operator
+   performs pushes. Local commits do not require a GitHub access token.
+
+| Phase | Scope and plan | Local branch | Remaining gate |
+|-------|----------------|--------------|----------------|
+| 219 | [Local socket qualification](../plans/phase_219_local_wifi_socket_integration.plan.md) | `feature/phase-219-local-wifi-sockets` | Exact hardware/protocol, adapter, physical fault and 24-hour bench tests |
+| 220 | [Scoped device-key access](../plans/phase_220_device_key_access.plan.md) | `feature/phase-220-device-key-access` | Full command/config/ack lifecycle and live Pi recovery |
+| 221 | [Account and tenant security](../plans/phase_221_account_tenant_security.plan.md) | `feature/phase-221-account-tenant-security` | Administrator rollout and remaining by-ID authorization audit |
+| 222 | [Dependency/runtime hardening](../plans/phase_222_runtime_hardening.plan.md) | `feature/phase-222-runtime-hardening` | Remaining advisories, proxy/verification limits and host/container hardening |
+| 223 | [Actuator safety](../plans/phase_223_actuator_safety.plan.md) | `feature/phase-223-actuator-safety` | Qualified driver boundary, command lifecycle and independent physical failsafes |
+| 224 | [Service/migration reliability](../plans/phase_224_service_migration_reliability.plan.md) | `feature/phase-224-service-reliability` | Verified migration baseline/ledger, restore and power recovery |
+| 225 | [Reusable deployment docs](../plans/phase_225_reusable_deployment_docs.plan.md) | `feature/phase-225-deployment-docs` | Bootstrap qualification after migration baseline/history review |
+
+All phases retain their acceptance criteria. Passing mock or fixture tests is
+not evidence of a qualified real socket, safe unattended irrigation or a
+completed production security audit. Broader requests remain in the
+[operator/runtime backlog](../plans/product_backlog_operator_runtime.plan.md).
+
+Local verification checkpoint: 1,460 UI tests and the UI baseline gate pass,
+along with 101 hardware-mocked Pi tests, the isolated-database Go unit lane and
+focused API security/lifecycle smokes. Go vet, OpenAPI parity (332 routes),
+environment parity, UI build and the edited-guide link checks pass. Go scanning
+reports no reachable advisories; npm retains six moderate and two low findings.
+No live farm rollout, socket test, push or PR was performed.
 
 **Rule of thumb (from 213):** change code CI audits → fix the gate in the same change.
 

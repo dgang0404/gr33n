@@ -31,6 +31,13 @@ The API loads `.env` and `.env.local` automatically when started from the repo r
 
 ---
 
+For the separate production server Compose example, set
+`GR33N_ADMIN_BIND_USER_ID` in the private `.env.server` to the verified operator's
+account UUID. It maps to `ADMIN_BIND_USER_ID`; the Compose default is the nil UUID
+(no invitation administrator), not the demo user. `GR33N_ADMIN_BIND_EMAIL` is an
+optional env-admin identity label. Neither setting creates an account or changes
+its password. See [installation](../INSTALL.md#headless-lan-server-docker-compose).
+
 ## Automation & device health
 
 | Variable | Default | Purpose |

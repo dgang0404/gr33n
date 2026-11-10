@@ -1,9 +1,9 @@
 # What needs a connection — and to what
 
-gr33n is **local-first**: the core loop (sensors, alerts, tasks, actuator control,
-zone data) runs entirely on your LAN, no internet required. But a few features
-reach further out. This page is the single place that says, per feature,
-**which network it needs** — LAN-only, WAN/internet, or none at all.
+gr33n supports **on-farm, cloud-hosted and hybrid** deployments. Hosting, hardware
+transport and AI placement are independent choices. Each feature needs a working
+connection to the services you configured, which may be on the same host, LAN,
+private overlay or public internet. No topology implies universal offline control.
 
 Related: [offline-or-intranet-deployment.md](offline-or-intranet-deployment.md)
 (how to lay out hosts for a no-WAN site), [environment-variables.md](environment-variables.md)
@@ -19,43 +19,45 @@ for multi-box home lab setups). Guardian **129–139** shipped awakening, runtim
 | **LAN only** | Talks to another service on your network (or `127.0.0.1`/loopback) — never needs the public internet |
 | **WAN required** | Needs to reach a service on the public internet |
 
-A machine with **no internet uplink at all** — a barn on a LAN with no WAN
-gateway — can run every "None" and "LAN only" row below. Nothing in that set
-needs to leave the property.
+A site without WAN can use qualified local services with dependencies and models
+prepared in advance. A cloud API or inference endpoint needs the network path to
+that endpoint. Losing WAN while a local API remains reachable differs from losing
+the API itself. Queued telemetry and a cached dashboard do not run server schedules.
 
 ## Feature matrix
 
 | Feature | Tier | Detail |
 |---------|------|--------|
-| Dashboard, zones, sensors, alerts, tasks, schedules | None / LAN only | Browser (UI) ↔ API ↔ Postgres, all on your network |
-| Actuator control (manual + automation rules) | LAN only | API → Pi edge client over your LAN (or loopback if API and Pi client share a host) |
-| Pi sensor/actuator edge loop | LAN only | Pi client posts to the API's LAN/loopback address — never calls out to the internet itself |
-| **Virtual Pi** (`/virtual-pi`) — board view, wiring edit, config.yaml download | LAN only | UI ↔ your API; generates config from DB wiring. **Notify Pi to reload** bumps `config_version` so platform-sync Pis refetch on LAN |
-| PWA offline queue (Tasks create/status) | None while offline | Queues in browser SQLite (`offline_queue.db`); syncs to your API once it's reachable again — that sync is LAN, not WAN |
-| **Guardian chat — using an already-installed model** | **LAN only** | API calls `LLM_BASE_URL` (e.g. `http://127.0.0.1:11434/v1` for Ollama). If Ollama runs on the same box or LAN, this is 100% local — no internet |
-| **Guardian model switch (session/farm default dropdown)** | **None** | Only changes which already-downloaded model the next request uses — no network call happens at all until you actually send a chat message |
+| Dashboard, zones, sensors, alerts, tasks, schedules | API connectivity | Browser to API to Postgres. A local deployment can use LAN; a cloud API requires its network path |
+| Actuator control (manual + automation rules) | API and qualified hardware connectivity | Pi pulls commands from the API, then uses a qualified GPIO/HAT/local-device path. API outage is not autonomous schedule execution |
+| Pi sensor/actuator edge loop | Configured API connectivity | Posts telemetry and pulls commands from the configured API. Telemetry may queue while unreachable; control guarantees require separate qualification |
+| **Virtual Pi** (`/virtual-pi`) | API connectivity | Wiring/config generation uses the API; Notify Pi to reload requires the edge to reach that API |
+| PWA offline queue (Tasks create/status) | None while queued; API for sync | Supported browser changes queue locally and sync when the configured API is reachable; this does not queue arbitrary actuator control |
+| **Guardian chat** | Configured inference connectivity | Local inference can run without WAN after preparation. A compatible cloud provider needs WAN and its credentials; cloud AI does not work offline |
+| **Guardian model switch** | Depends on operation | Selecting an available model does not download weights. Loading choices, saving farm defaults and inference can still require API/provider requests |
 | **Guardian "Pull model into Ollama" (admin action)** | **WAN required** | Calls Ollama's `/api/pull`, which downloads model weights from Ollama's public registry. This is the one model-related action that needs internet — unless you've mirrored models internally (see air-gap notes below) |
-| Guardian RAG retrieval (field guides, farm data grounding) | LAN only | Uses your local embedding service (`EMBEDDING_BASE_URL`) — same story as chat: local Ollama/LM Studio/vLLM = no internet |
-| Guardian image understanding (`LLM_VISION_MODEL`, zone photo "Ask Guardian") | LAN only | Same local LLM endpoint as chat; no separate cloud dependency |
-| Receipt photo → cost entry | LAN only | Same vision pipeline as above |
+| Guardian RAG retrieval (field guides, farm data grounding) | Database and embedding connectivity | `EMBEDDING_BASE_URL` may be local or remote; model/index availability is separate from cached UI |
+| Guardian image understanding (`LLM_VISION_MODEL`, zone photo "Ask Guardian") | Configured vision connectivity | Uses the configured vision endpoint, which may differ from chat; provider capability must be verified |
+| Receipt photo → cost entry | Configured vision connectivity | Same configured vision dependency; no blanket offline guarantee |
 | Data Commons opt-in (aggregate sharing to Insert Commons) | **WAN required** | Explicit opt-in per farm; posts to `insertcommons.org`. Off by default — nothing leaves your server unless you turn this on |
-| Commons catalog browsing (crop/recipe packs shipped with gr33n) | None | Seeded into your own Postgres at install time; browsing it is a local DB read, not a live fetch |
+| Commons catalog browsing (crop/recipe packs shipped with gr33n) | API/database connectivity | Uses installed catalog data, not a live external catalog fetch; a cloud-hosted API still needs its network path |
 | Software updates (`git pull`), first-time `npm ci` / `go mod download` | WAN required | One-time or occasional — not part of day-to-day operation |
 | Pulling container images / OS packages | WAN required | One-time setup step; mirror internally for a true air-gap (see [offline-or-intranet-deployment.md](offline-or-intranet-deployment.md)) |
 
 ## The short answer to "does switching the LLM need a connection?"
 
-**Switching is free — pulling is not.**
+**Selecting an available model is different from downloading one.**
 
-- Picking a different model that's **already installed** in Ollama (the "This
-  chat" / "Farm default" dropdowns in the model selector): no network call,
-  works air-gapped.
+- Picking a model already installed in a local Ollama deployment does not require
+  downloading weights. The browser still needs the API for model listings and
+  persisted settings; the API needs the inference endpoint for the response.
 - **Downloading a new model** you don't have yet (the "Pull model into Ollama"
   admin control, or running `ollama pull <model>` yourself): needs internet,
   because the weights come from Ollama's public model registry.
 
-Once a model is pulled, it lives on disk — using it from then on is LAN-only
-(or fully offline if the API and Ollama share a machine).
+Once a local model is pulled, its weights live on that host's disk. Using it
+requires the API-to-inference connection, not a new internet download. This does
+not describe a cloud provider's storage or connectivity requirements.
 
 **Why the first reply after a restart is slow:** if the model selector shows a
 **"cold"** hint, it means Ollama hasn't loaded that model into RAM/VRAM yet.
@@ -77,7 +79,9 @@ If you have zero WAN access at the install site:
 
 1. Pull every model you'll need **before** going on-site (or on a connected
    machine, then copy the Ollama model store over).
-2. Everything in the "None" and "LAN only" rows above works unmodified.
+2. Place required API/database/inference services locally and test WAN-disconnected
+  startup, timekeeping, authentication, edge routing and recovery. Do not infer
+  these guarantees merely from a configured local address.
 3. Skip Data Commons opt-in — it has no offline equivalent by design.
 4. See [offline-or-intranet-deployment.md](offline-or-intranet-deployment.md)
    for host layout and `LLM_BASE_URL` / `EMBEDDING_BASE_URL` wiring.

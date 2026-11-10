@@ -2,11 +2,91 @@
 
 **New here?** After cloning, run **`./scripts/setup-first-clone.sh`** (or **`make first-clone`**) from the repo root — it prepares env files, installs UI dependencies, and applies schema/migrations when your database is ready. Use **`./scripts/setup-first-clone.sh --docker`** if you prefer Docker Compose for Postgres. **What's in the box:** [`docs/current-state.md`](docs/current-state.md). **Readable walkthrough:** [`docs/first-session-after-clone.md`](docs/first-session-after-clone.md). Full happy-path narrative: [`docs/local-operator-bootstrap.md`](docs/local-operator-bootstrap.md). **Schema source of truth** (not informal diagrams): [`docs/database-schema-overview.md`](docs/database-schema-overview.md).
 
+## Headless LAN server (Docker Compose)
+
+Use `docker-compose.server.yml` separately from the development stack. It runs
+PostgreSQL 16 with TimescaleDB, PostGIS, and pgvector; the production API and its
+automation worker; and a built Vue website behind nginx. Only nginx publishes a
+port. The API uses a separate, non-superuser database role. AI is disabled and
+automation stays in simulation mode until edge hardware is qualified.
+
+**Upgrade gate:** the replay-based bootstrap remains under Phase 224 migration
+review. The current local deployment used a repeatability patch to an older
+Phase 216 migration; that applied-migration edit is not part of the new phase
+commits. A fresh checkout is not yet a release-qualified bootstrap path. Resolve
+schema/migration overlap on an isolated database before following these steps
+for a new or existing production installation.
+
+On Debian 13, install the host tools and enable Docker:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y docker.io docker-compose rsync ca-certificates curl
+sudo systemctl enable --now docker
+sudo usermod -aG docker "$USER"
+```
+
+Reconnect over SSH for the group membership to take effect. From the repository
+root on the server, substitute its reserved LAN address below. `192.168.1.50`
+is an example, not a required address or an existing operator's deployment:
+
+```bash
+GR33N_BIND_ADDRESS=192.168.1.50 GR33N_ORIGIN=http://192.168.1.50 \
+  bash scripts/init-server-env.sh
+docker compose --env-file .env.server -f docker-compose.server.yml build
+bash scripts/bootstrap-server.sh
+docker compose --env-file .env.server -f docker-compose.server.yml up -d --wait
+```
+
+The initializer generates fresh credentials in `.env.server` with owner-only
+permissions and preserves existing secrets. Do not copy your development `.env`
+or run the demo seed on this server. Bootstrap applies the base schema and
+migrations, provisions the API database role, and writes a one-use registration
+invitation to `.first-invite` when there are no accounts. Read it on the server:
+
+```bash
+cat .first-invite
+```
+
+Open `http://192.168.1.50/register`, enter the invitation code, and choose a new
+account password. Invitations expire after one day; the server remains
+invite-only. There are no default application accounts or farms.
+
+After registration, set `GR33N_ADMIN_BIND_USER_ID` in the private `.env.server`
+to the verified operator account UUID returned by registration, then recreate
+the API service. This authorizes that account to manage server registration
+invitations; owning a farm alone does not grant that server-wide permission.
+For a pre-created farm member, the administrator must issue an invitation with
+`target_email` matching the member's email and deliver it privately to that
+verified recipient. A generic bootstrap code cannot activate a pending account.
+
+```bash
+docker compose --env-file .env.server -f docker-compose.server.yml ps
+docker compose --env-file .env.server -f docker-compose.server.yml logs --tail 100 api web
+curl --fail http://192.168.1.50/api/health
+```
+
+Docker starts at boot and containers use `restart: unless-stopped`. Database and
+uploads are in named volumes; never use `down -v` on a server with data. Reserve
+the server address in your router before relying on this deployment. This HTTP
+configuration is for a trusted LAN only: do not forward it to the Internet.
+Configure HTTPS and off-machine database/upload backups before storing critical
+farm records. Back up `.env.server` securely alongside those backups.
+
+This example is one on-farm topology. Cloud-hosted and hybrid APIs are supported
+deployment choices with different connectivity requirements; local, cloud or no
+AI is an independent choice. Read [connectivity requirements](docs/connectivity-requirements.md)
+before treating WAN loss, API loss or a cached dashboard as equivalent. The
+[active phase roadmap](docs/roadmap/README.md#whats-next) lists remaining
+qualification and migration/recovery gates. Do not treat this example as an
+Internet-facing production certification or automatically replay migrations
+against an existing farm without a backup and an upgrade review.
+
 ## Prerequisites
 
 | Tool | Version | Install |
 |------|---------|---------|
-| Go | 1.25+ | https://go.dev/dl/ or `snap install go --classic` |
+| Go | 1.26.5+ (see `go.mod`) | https://go.dev/dl/ or `snap install go --classic` |
 | PostgreSQL | 15+ | `sudo apt install postgresql` (schema uses `UNIQUE NULLS NOT DISTINCT`, added in Postgres 15) |
 | PostGIS | 3.x (match Postgres) | `sudo apt install postgresql-14-postgis-3` (version as needed) |
 | TimescaleDB | 2.x | https://docs.timescale.com/self-hosted/latest/install/ |
@@ -23,7 +103,7 @@ On **Linux** with **apt** (Debian, Ubuntu, Mint, Pop!\_OS, …), you can install
 # or: make install-deps-debian
 ```
 
-This adds the PostgreSQL PGDG and TimescaleDB apt repositories, then installs packages. It does **not** install **Go** (distro packages are often too old for `go 1.25` in `go.mod`); install Go from [go.dev/dl](https://go.dev/dl/) or snap, then `go install … sqlc` as above.
+This adds the PostgreSQL PGDG and TimescaleDB apt repositories, then installs packages. It does **not** install **Go** (distro packages are often too old for `go 1.26.5` in `go.mod`); install Go from [go.dev/dl](https://go.dev/dl/) or snap, then `go install … sqlc` as above.
 
 To run that script **and** the first-clone bootstrap in one flow:
 
@@ -124,7 +204,7 @@ sudo -u postgres psql -d gr33n -c "CREATE EXTENSION IF NOT EXISTS vector;"
 
 If Postgres reports that the extension is not available, follow [pgvector installation](https://github.com/pgvector/pgvector#installation) for your OS, or run Postgres via **`docker compose`** in this repo (the `db` service builds TimescaleDB + pgvector).
 
-**CI / staging parity:** GitHub Actions uses the same Compose **`db`** image and **`bootstrap-local.sh`** path as local dev; hosted environments must still provide **Timescale + PostGIS + pgvector** where applicable — see **[docs/rag-ci-and-staging-parity.md](../docs/rag-ci-and-staging-parity.md)**.
+**CI / staging parity:** GitHub Actions uses the same Compose **`db`** image and **`bootstrap-local.sh`** path as local dev; hosted environments must still provide **Timescale + PostGIS + pgvector** where applicable — see **[docs/rag-ci-and-staging-parity.md](docs/rag-ci-and-staging-parity.md)**.
 
 ### 2d. Create a local dev user matching your Linux username
 
@@ -236,7 +316,7 @@ Full on-prem **Ollama** setup — install, systemd override, model pull, intrane
 | `LOG_FORMAT` | `cmd/api` access + automation logs | Set to `json` for **JSON** log lines (default is **text** `key=value` from `log/slog`). |
 | `AUTH_DEBUG_LOG` | Auth middleware | Set to `true` to log **`auth_rejected`** with a **reason** code when login fails (missing bearer, bad JWT, bad API key). Never logs token values. |
 
-Full capture, Docker/systemd rotation, **optional Loki stack (`docker-compose.logging.yml`)**, aggregation, and archival patterns: **[docs/operator-logging-runbook.md](../docs/operator-logging-runbook.md)** (Phase 26 WS2).
+Full capture, Docker/systemd rotation, **optional Loki stack (`docker-compose.logging.yml`)**, aggregation, and archival patterns: **[docs/operator-logging-runbook.md](docs/operator-logging-runbook.md)** (Phase 26 WS2).
 
 ---
 

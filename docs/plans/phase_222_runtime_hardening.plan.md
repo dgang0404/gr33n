@@ -63,5 +63,5 @@ locks and image provenance in the production release checklist.
 Full UI suite: 285 files / 1,460 tests passed. `make test-unit` passed with an
 explicit isolated schema/demo-seed database. Its first run against the implicit
 developer database failed the stored-citation audit on unresolved rows; those
-records were not changed. `make audit-env` requires ripgrep, absent from the
-current shell. No remote services were mutated.
+records were not changed. `make audit-env` subsequently passed using temporary
+ripgrep tooling installed outside the repository. No remote services were mutated.
