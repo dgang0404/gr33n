@@ -16,11 +16,14 @@ vi.mock('vue-router', () => ({
 }))
 
 import Login from '../views/Login.vue'
+import api from '../api'
+import { useAuthStore } from '../stores/auth'
 
 describe('Login.vue', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     localStorage.clear()
+    vi.clearAllMocks()
   })
 
   it('mounts without crashing', () => {
@@ -46,5 +49,25 @@ describe('Login.vue', () => {
     const btn = wrapper.find('button[type="submit"]')
     expect(btn.exists()).toBe(true)
     expect(btn.text()).toContain('Sign in')
+  })
+
+  it('submits an invitation code when registering', async () => {
+    api.post.mockResolvedValueOnce({ data: { token: 'registration-token', user_id: 'registered-user-id' } })
+    const wrapper = mount(Login)
+    expect(wrapper.find('#invite-code').exists()).toBe(false)
+    await wrapper.findAll('button[type="button"]')[1].trigger('click')
+    await wrapper.get('input[autocomplete="name"]').setValue('Farm Operator')
+    await wrapper.get('input[type="email"]').setValue('operator@example.com')
+    await wrapper.get('input[type="password"]').setValue('test-password')
+    await wrapper.get('#invite-code').setValue('  gr33n-test-invitation  ')
+    await wrapper.get('form').trigger('submit')
+    expect(api.post).toHaveBeenCalledWith('/auth/register', {
+      email: 'operator@example.com',
+      password: 'test-password',
+      full_name: 'Farm Operator',
+      invite_code: 'gr33n-test-invitation',
+    })
+    expect(useAuthStore().userId).toBe('registered-user-id')
+    expect(localStorage.getItem('gr33n_user_id')).toBe('registered-user-id')
   })
 })

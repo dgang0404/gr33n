@@ -24,6 +24,8 @@ data/backups/
 .env.local
 .env.*.local
 .env.production
+.env.server
+.first-invite
 
 # IDE
 .cursor/

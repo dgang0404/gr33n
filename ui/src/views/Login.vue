@@ -72,6 +72,19 @@
           <p v-if="mode === 'register'" class="text-zinc-600 text-xs">Minimum 8 characters</p>
         </div>
 
+        <div v-if="mode === 'register'" class="flex flex-col gap-1.5">
+          <label for="invite-code" class="text-zinc-400 text-xs font-medium uppercase tracking-wide">Invitation code</label>
+          <input
+            id="invite-code"
+            v-model="form.inviteCode"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            class="bg-zinc-800 border border-zinc-700 rounded-lg px-4 py-2.5 text-white text-sm
+                   placeholder-zinc-600 focus:outline-none focus:border-green-500 transition-colors"
+          />
+        </div>
+
         <!-- Error -->
         <p v-if="error" class="text-red-400 text-sm bg-red-950 border border-red-800 rounded-lg px-3 py-2">
           {{ error }}
@@ -108,7 +121,7 @@ const auth   = useAuthStore()
 auth.fetchAuthMode()
 
 const mode    = ref(route.name === 'register' ? 'register' : 'login')
-const form    = reactive({ username: '', password: '', fullName: '' })
+const form    = reactive({ username: '', password: '', fullName: '', inviteCode: '' })
 const loading = ref(false)
 const error   = ref(null)
 
@@ -121,12 +134,16 @@ const submit = async () => {
         email: form.username,
         password: form.password,
         full_name: form.fullName,
+        invite_code: form.inviteCode.trim(),
       })
       auth.token = res.data.token
       auth.username = form.username
       localStorage.setItem('gr33n_token', res.data.token)
       localStorage.setItem('gr33n_user', form.username)
-      if (res.data.user_id) localStorage.setItem('gr33n_user_id', res.data.user_id)
+      if (res.data.user_id) {
+        auth.userId = res.data.user_id
+        localStorage.setItem('gr33n_user_id', res.data.user_id)
+      }
       router.push({ name: 'dashboard' })
     } else {
       await auth.login(form.username, form.password)
