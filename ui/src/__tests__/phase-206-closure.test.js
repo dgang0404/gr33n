@@ -41,6 +41,7 @@ const ACTIVE_FEATURE_AT_TOP = [
   'phase_220_device_key_access.plan.md',
   'phase_221_account_tenant_security.plan.md',
   'phase_222_runtime_hardening.plan.md',
+  'phase_223_actuator_safety.plan.md',
 ]
 
 const ALLOWED_AT_TOP = [...HUBS_AT_TOP, ...ACTIVE_FEATURE_AT_TOP]

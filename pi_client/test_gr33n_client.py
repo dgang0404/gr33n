@@ -24,6 +24,21 @@ sys.path.insert(0, os.path.dirname(__file__))
 import gr33n_client as client
 
 
+def setUpModule():
+    patches = [
+        patch.object(client, 'OutputDevice'),
+        patch.object(client, 'GPIO_AVAILABLE', True),
+        patch.object(client.RelayHATActuatorController, '_get_bus'),
+        patch.object(client, 'DHT_AVAILABLE', False),
+        patch.object(client, 'ADS_AVAILABLE', False),
+        patch.object(client, 'SERIAL_AVAILABLE', False),
+        patch.object(client, 'I2C_BUS_AVAILABLE', False),
+    ]
+    for hardware_patch in patches:
+        hardware_patch.start()
+        unittest.addModuleCleanup(hardware_patch.stop)
+
+
 class TestShouldDrainDevice(unittest.TestCase):
     """Pi must not drain peer device queues (LED bench / multi-Pi farms)."""
 
@@ -816,6 +831,43 @@ class TestDaemonLoopSkipOnUnreachable(unittest.TestCase):
             mock_patch.assert_not_called()
         os.unlink(self._cfg_path)
 
+    def test_heartbeat_reports_controller_without_actuators(self):
+        pi = client.Gr33nPiClient.__new__(client.Gr33nPiClient)
+        pi.cfg = {'device_id': 7, 'sensors': [], 'actuators': []}
+        pi._actuators = {}
+        pi._hw_lock = threading.Lock()
+        pi._stop = threading.Event()
+        pi._started_at = time.monotonic()
+        pi.api = MagicMock()
+        pi.api.is_reachable.return_value = True
+        pi.api.patch_device_status.side_effect = lambda *args, **kwargs: pi._stop.set()
+
+        with patch.object(client.time, 'sleep', return_value=None):
+            pi._heartbeat_loop()
+
+        pi.api.patch_device_status.assert_called_once_with(
+            7, 'online', client_version=client.CLIENT_VERSION,
+            firmware_version=client.CLIENT_VERSION,
+            uptime_seconds=0,
+            config_sha256=client.compute_wiring_config_sha256(pi.cfg),
+        )
+
+    def test_status_device_ids_deduplicates_controller_and_actuators(self):
+        pi = client.Gr33nPiClient.__new__(client.Gr33nPiClient)
+        pi.cfg = {'device_id': 7}
+        pi._actuators = {1: MagicMock(device_id=7), 2: MagicMock(device_id=9)}
+        pi._hw_lock = threading.Lock()
+
+        self.assertEqual(pi._status_device_ids(), {7, 9})
+
+    def test_status_device_ids_supports_local_wiring_without_controller(self):
+        pi = client.Gr33nPiClient.__new__(client.Gr33nPiClient)
+        pi.cfg = {}
+        pi._actuators = {1: MagicMock(device_id=9)}
+        pi._hw_lock = threading.Lock()
+
+        self.assertEqual(pi._status_device_ids(), {9})
+
     def test_flush_loop_skips_on_unreachable(self):
         pi = self._make_client()
         with patch.object(pi.queue, 'pop_batch') as mock_pop:
@@ -1412,6 +1464,39 @@ class TestPhase51LiveReload(unittest.TestCase):
 
 class TestPhase70MultiActuatorDispatch(unittest.TestCase):
     """Phase 70 — actuator_id dispatch and relay-HAT controller factory."""
+
+    def test_missing_gpio_requires_explicit_simulation(self):
+        cfg = {'actuator_id': 1, 'device_id': 10, 'device_type': 'light', 'gpio_pin': 17}
+        with patch.object(client, 'GPIO_AVAILABLE', False), patch.object(client, 'ActuatorController') as gpio:
+            with self.assertRaises(RuntimeError):
+                client.make_actuator_controller(cfg)
+            gpio.assert_not_called()
+            self.assertIsInstance(client.make_actuator_controller(cfg, True), client.SimulationActuatorController)
+
+    def test_missing_relay_hat_bus_does_not_report_success(self):
+        ctrl = client.RelayHATActuatorController({'actuator_id': 9, 'device_id': 1, 'device_type': 'pump', 'channel': 2})
+        with patch.object(ctrl, '_get_bus', return_value=None):
+            with self.assertRaises(RuntimeError):
+                ctrl.turn_on()
+        self.assertEqual(ctrl.state, 'off')
+
+    def test_payload_cannot_select_another_devices_actuator(self):
+        actuator = MagicMock(device_id=20)
+        self.assertIsNone(client.resolve_actuator_for_command({1: actuator}, 10, {'actuator_id': 1}))
+        self.assertIs(client.resolve_actuator_for_command({1: actuator}, 20, {'actuator_id': 1}), actuator)
+
+    def test_unknown_driver_never_constructs_hardware_or_simulation(self):
+        for driver in ('wifi_socket', 'typo', 42):
+            for simulation in (False, True):
+                with self.subTest(driver=driver, simulation=simulation):
+                    with patch.object(client, 'ActuatorController') as gpio, \
+                            patch.object(client, 'RelayHATActuatorController') as hat, \
+                            patch.object(client, 'SimulationActuatorController') as simulated:
+                        with self.assertRaises(ValueError):
+                            client.make_actuator_controller({'driver': driver}, simulation)
+                        gpio.assert_not_called()
+                        hat.assert_not_called()
+                        simulated.assert_not_called()
 
     def test_resolve_actuator_prefers_payload_actuator_id(self):
         a1 = client.ActuatorController({'actuator_id': 1, 'device_id': 10, 'device_type': 'light', 'gpio_pin': 17})

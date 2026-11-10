@@ -14,6 +14,7 @@ Format: coarse era blocks for early history, then per-phase entries from Phase 1
 
 ### Bug fixes
 
+- Pi actuator dispatch rejects unsupported drivers and actuator IDs belonging to another queue device. Controller-only edge installations now report heartbeat/offline status without requiring an attached actuator.
 - Update vulnerable Go/UI dependencies, bound HTTP request reads and login-rate-limit memory, constrain query JWTs to sensor streams, and bind newly created development PostgreSQL containers to loopback. JSON requests now have a 2 MiB limit; other request bodies have a 32 MiB ceiling.
 - Registration now requires an email-targeted administrator invitation to activate pending accounts. Invite redemption is transactional and single-use; invite administration is restricted to `ADMIN_BIND_USER_ID`. Apply the Phase 221 migration and configure that operator UUID before upgrading.
 - Farm listing is limited to the authenticated user's memberships; cross-user enumeration is rejected.

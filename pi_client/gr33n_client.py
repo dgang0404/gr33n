@@ -377,11 +377,16 @@ def _actuator_wiring_key(acfg: dict) -> tuple:
 
 def make_actuator_controller(cfg: dict, simulation_mode: bool = False):
     """Build GPIO-direct, relay-HAT, or simulation (no relay) controller."""
+    driver = cfg.get('driver') or 'gpio'
+    if not isinstance(driver, str) or driver.lower() not in ('gpio', 'relay_hat'):
+        raise ValueError('unsupported actuator driver')
+    driver = driver.lower()
     if simulation_mode and not cfg.get('mirror_relay_gpio'):
         return SimulationActuatorController(cfg)
-    driver = (cfg.get('driver') or 'gpio').lower()
     if driver == 'relay_hat':
         return RelayHATActuatorController(cfg)
+    if not GPIO_AVAILABLE:
+        raise RuntimeError('GPIO hardware unavailable; use explicit simulation mode for tests')
     return ActuatorController(cfg)
 
 
@@ -391,7 +396,10 @@ def resolve_actuator_for_command(actuators: dict, device_id: int, payload: Optio
     aid = payload.get('actuator_id')
     if aid is not None:
         try:
-            return actuators.get(int(aid))
+            actuator = actuators.get(int(aid))
+            if actuator is not None and int(actuator.device_id) == int(device_id):
+                return actuator
+            return None
         except (TypeError, ValueError):
             return None
     matches = [a for a in actuators.values() if int(a.device_id) == int(device_id)]
@@ -1211,10 +1219,7 @@ class RelayHATActuatorController:
     def _set_relay(self, on: bool):
         bus = self._get_bus()
         if bus is None:
-            log.warning('Actuator %s relay-HAT ch %s -> %s (smbus unavailable)',
-                        self.actuator_id, self.channel, 'ON' if on else 'OFF')
-            self._state = on
-            return
+            raise RuntimeError('relay-HAT bus unavailable')
         addr, reg = self._addr_and_reg(self.channel)
         try:
             with self._bus_lock:
@@ -1519,13 +1524,20 @@ class Gr33nPiClient:
                 self.queue.ack([item['_qid'] for item in batch])
                 log.info('Flushed %d queued readings to API (batch)', len(batch))
 
+    def _status_device_ids(self) -> set:
+        with self._hw_lock:
+            device_ids = {actuator.device_id for actuator in self._actuators.values()}
+            controller_id = self.cfg.get('device_id')
+            if controller_id is not None:
+                device_ids.add(int(controller_id))
+        return device_ids
+
     def _heartbeat_loop(self):
         while not self._stop.is_set():
             time.sleep(30)
             if not self.api.is_reachable():
                 continue
-            with self._hw_lock:
-                device_ids = {a.device_id for a in self._actuators.values()}
+            device_ids = self._status_device_ids()
             for did in device_ids:
                 uptime = int(time.monotonic() - self._started_at)
                 with self._hw_lock:
@@ -1825,8 +1837,7 @@ class Gr33nPiClient:
         def _shutdown(signum, _frame):
             log.info('Shutdown signal %s received — marking devices offline.', signum)
             self._stop.set()
-            with self._hw_lock:
-                device_ids = {a.device_id for a in self._actuators.values()}
+            device_ids = self._status_device_ids()
             for did in device_ids:
                 self.api.patch_device_status(did, 'offline', client_version=CLIENT_VERSION)
 
@@ -1852,8 +1863,7 @@ class Gr33nPiClient:
                 self._synthetic_loop.stop()
             if self._light_sim:
                 self._light_sim.stop()
-            with self._hw_lock:
-                device_ids = {a.device_id for a in self._actuators.values()}
+            device_ids = self._status_device_ids()
             for did in device_ids:
                 self.api.patch_device_status(did, 'offline', client_version=CLIENT_VERSION)
             for t in threads:
