@@ -59,6 +59,14 @@ the relevant safety gates below pass.
 This is a software/hardware qualification plan, not an instruction to connect
 untested mains appliances. Existing demo and relay tests are not certification.
 
+**Operator clarification (2026-11-03):** this is one farm's POC, not gr33n's
+mandatory hardware topology. The operator prefers qualified Wi-Fi sockets and
+wireless sensors with cloud-hosted Guardian, rather than buying local LLM
+hardware. Other farms may choose HAT/wired-first or mixed hardware and local,
+cloud or no AI. The Grove/HAT shortlist below remains a candidate option, not a
+required purchase or a fallback-only path. Core local control must not depend
+on the operator's cloud AI connection.
+
 ## Owned hardware and unknowns
 
 | Item | Evidence supplied | Decision / missing fact |
@@ -254,6 +262,12 @@ mechanical soil-tension setpoint. Compare air readings with an independent meter
 and config reload verified on the actual Pi 4. No fabricated readings on failure.
 
 ### WS3 - One local smart-socket adapter
+
+**Focused execution plan:** [Phase 219 - Local Wi-Fi socket integration](phase_219_local_wifi_socket_integration.plan.md)
+owns the socket protocol decision, adapter implementation, physical bench tests
+and implementation PR gate. This workstream remains pending until that evidence
+passes; a working socket alone does not satisfy WS4 appliance safety or WS6
+live-tent commissioning.
 
 Extend the existing actuator dispatch rather than creating a second control
 system. Add explicit capabilities, local endpoint/auth configuration, state

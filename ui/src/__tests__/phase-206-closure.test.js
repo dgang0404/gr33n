@@ -37,6 +37,7 @@ const ACTIVE_FEATURE_AT_TOP = [
   'phase_212_dual_farm_federation_test.plan.md',
   'phase_213_ci_keep_green.plan.md',
   'phase_218_first_live_tent.plan.md',
+  'phase_219_local_wifi_socket_integration.plan.md',
 ]
 
 const ALLOWED_AT_TOP = [...HUBS_AT_TOP, ...ACTIVE_FEATURE_AT_TOP]
