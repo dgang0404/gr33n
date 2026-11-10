@@ -192,7 +192,7 @@ func main() {
 	}
 	addr := fmt.Sprintf(":%s", port)
 	log.Printf("🌱 gr33n API running on http://localhost%s", addr)
-	if err := http.ListenAndServe(addr, wrapHTTPMiddleware(mux)); err != nil {
+	if err := newHTTPServer(addr, wrapHTTPMiddleware(mux)).ListenAndServe(); err != nil {
 		log.Fatalf("❌ Server error: %v", err)
 	}
 }

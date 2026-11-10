@@ -1,6 +1,33 @@
 package authsecurity
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestLoginLimiterBoundedAndReclaimsExpiredBuckets(t *testing.T) {
+	limiter := NewLoginLimiter(3)
+	for index := 0; index < maxLoginBuckets; index++ {
+		if !limiter.Allow("127.0.0.1", fmt.Sprintf("user-%d", index)) {
+			t.Fatal("unexpected rejection below capacity")
+		}
+	}
+	if limiter.Allow("127.0.0.1", "overflow") {
+		t.Fatal("limiter exceeded bounded bucket capacity")
+	}
+	if limiter.Allow(strings.Repeat("x", 65), "user") || limiter.Allow("127.0.0.1", strings.Repeat("x", 255)) {
+		t.Fatal("oversized bucket keys must be rejected")
+	}
+	for key := range limiter.buckets {
+		limiter.buckets[key] = []time.Time{time.Now().Add(-2 * time.Minute)}
+	}
+	limiter.nextCleanup = time.Time{}
+	if !limiter.Allow("127.0.0.1", "new-user") || len(limiter.buckets) != 1 {
+		t.Fatal("expired bucket capacity was not reclaimed")
+	}
+}
 
 func TestRegistrationModeFromEnv(t *testing.T) {
 	t.Setenv("REGISTRATION_MODE", "")

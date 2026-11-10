@@ -6,7 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -14,6 +16,42 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 )
+
+func TestPhase222_HTTPBounds(t *testing.T) {
+	for _, path := range []string{"/farms/1/sensors/stream/extra", "/other/sensors/stream", "/farms/0/sensors/stream"} {
+		if jwtQueryTokenAllowed(path) {
+			t.Errorf("unexpected query-token route: %s", path)
+		}
+	}
+	if !jwtQueryTokenAllowed("/farms/1/sensors/stream") {
+		t.Fatal("sensor stream must retain EventSource authentication")
+	}
+	for _, unknownLength := range []bool{false, true} {
+		request := httptest.NewRequest(http.MethodPost, "/auth/register", bytes.NewReader(make([]byte, (2<<20)+1)))
+		request.Header.Set("Content-Type", "application/json")
+		if unknownLength {
+			request.ContentLength = -1
+		}
+		response := httptest.NewRecorder()
+		requestBodyLimit(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if _, err := io.ReadAll(r.Body); err != nil {
+				w.WriteHeader(http.StatusRequestEntityTooLarge)
+				return
+			}
+			t.Error("oversized body was accepted")
+		})).ServeHTTP(response, request)
+		if response.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("oversized status = %d", response.Code)
+		}
+	}
+	server := newHTTPServer(":0", http.NotFoundHandler())
+	if server.ReadHeaderTimeout <= 0 || server.ReadTimeout <= 0 || server.IdleTimeout <= 0 {
+		t.Fatal("server must bound request and idle reads")
+	}
+	if server.WriteTimeout != 0 {
+		t.Fatal("global write deadline would interrupt SSE and chat streams")
+	}
+}
 
 func TestPhase113_SecurityHeaders(t *testing.T) {
 	resp := get(t, "/health")

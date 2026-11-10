@@ -13,7 +13,7 @@ services:
     # Host 5433 → container 5432: avoids "address already in use" when OS postgresql
     # listens on 127.0.0.1:5432 (common on Ubuntu). Set .env DATABASE_URL to port 5433.
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     volumes:
       - pgdata:/home/postgres/pgdata/data
     # Do not mount schema/seed into docker-entrypoint-initdb.d: bootstrap-local.sh (and

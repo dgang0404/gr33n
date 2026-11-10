@@ -1,9 +1,13 @@
 package main
 
 import (
+	"mime"
 	"net/http"
 	"os"
 	"strings"
+	"time"
+
+	"gr33n-api/internal/httputil"
 )
 
 // securityHeadersMiddleware adds baseline HTTP security headers on every response.
@@ -26,5 +30,32 @@ func securityHeadersMiddleware(next http.Handler) http.Handler {
 }
 
 func wrapHTTPMiddleware(mux http.Handler) http.Handler {
-	return corsMiddleware(securityHeadersMiddleware(mux))
+	return corsMiddleware(securityHeadersMiddleware(requestBodyLimit(mux)))
+}
+
+func requestBodyLimit(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		limit := int64(32 << 20)
+		mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if mediaType == "application/json" || strings.HasSuffix(mediaType, "+json") {
+			limit = 2 << 20
+		}
+		if r.ContentLength > limit {
+			httputil.WriteError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
+		next.ServeHTTP(w, r)
+	})
+}
+
+func newHTTPServer(address string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              address,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		IdleTimeout:       90 * time.Second,
+		MaxHeaderBytes:    1 << 20,
+	}
 }

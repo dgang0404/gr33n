@@ -7,11 +7,14 @@ import (
 
 // LoginLimiter caps login attempts per (IP, username) sliding window.
 type LoginLimiter struct {
-	mu      sync.Mutex
-	window  time.Duration
-	max     int
-	buckets map[string][]time.Time
+	mu          sync.Mutex
+	window      time.Duration
+	max         int
+	buckets     map[string][]time.Time
+	nextCleanup time.Time
 }
+
+const maxLoginBuckets = 10000
 
 func NewLoginLimiter(maxPerMinute int) *LoginLimiter {
 	if maxPerMinute <= 0 {
@@ -30,11 +33,25 @@ func loginBucketKey(ip, username string) string {
 
 // Allow returns false when the bucket is over the cap.
 func (l *LoginLimiter) Allow(ip, username string) bool {
+	if len(ip) > 64 || len(username) > 254 {
+		return false
+	}
 	key := loginBucketKey(ip, username)
 	now := time.Now()
 	cutoff := now.Add(-l.window)
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if !now.Before(l.nextCleanup) {
+		for bucket, attempts := range l.buckets {
+			if len(attempts) == 0 || !attempts[len(attempts)-1].After(cutoff) {
+				delete(l.buckets, bucket)
+			}
+		}
+		l.nextCleanup = now.Add(l.window)
+	}
+	if _, exists := l.buckets[key]; !exists && len(l.buckets) >= maxLoginBuckets {
+		return false
+	}
 	history := l.buckets[key]
 	filtered := history[:0]
 	for _, t := range history {
