@@ -17,6 +17,22 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+func TestPhase224_OptionalAIOutageAndShutdown(t *testing.T) {
+	unavailable := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer unavailable.Close()
+	probeOptionalAIBackend(t.Context(), unavailable.URL, "")
+	health := get(t, "/health")
+	defer health.Body.Close()
+	expectStatus(t, health, http.StatusOK)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := runHTTPServer(ctx, newHTTPServer("127.0.0.1:0", http.NotFoundHandler())); err != nil {
+		t.Fatalf("cancelled server did not shut down cleanly: %v", err)
+	}
+}
+
 func TestPhase222_HTTPBounds(t *testing.T) {
 	for _, path := range []string{"/farms/1/sensors/stream/extra", "/other/sensors/stream", "/farms/0/sensors/stream"} {
 		if jwtQueryTokenAllowed(path) {

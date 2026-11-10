@@ -2,13 +2,16 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"strconv"
@@ -17,8 +20,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
 	"gr33n-api/internal/ai"
-	automationworker "gr33n-api/internal/automation"
 	"gr33n-api/internal/authsecurity"
+	automationworker "gr33n-api/internal/automation"
 	"gr33n-api/internal/catalognotify"
 	"gr33n-api/internal/croplibrary"
 	db "gr33n-api/internal/db"
@@ -51,6 +54,8 @@ func loadDotEnv() {
 func main() {
 	loadDotEnv()
 	configureSlog()
+	serviceContext, stopService := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopService()
 	authDebug = strings.EqualFold(getEnv("AUTH_DEBUG_LOG", ""), "true")
 
 	dbURL := getEnv("DATABASE_URL", "postgres://davidg@/gr33n?host=/var/run/postgresql")
@@ -132,7 +137,7 @@ func main() {
 	}
 	pushDispatch := pushnotify.NewDispatcher(pool)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(serviceContext, 30*time.Second)
 		defer cancel()
 		if _, err := catalognotify.SyncOnStartup(ctx, pool, pushDispatch); err != nil {
 			log.Printf("catalognotify startup sync: %v", err)
@@ -146,7 +151,7 @@ func main() {
 		}
 	}
 	worker := automationworker.NewWorker(pool, simulationMode, workerOpts...)
-	go worker.Start(context.Background())
+	go worker.Start(serviceContext)
 	log.Printf("🧠 Automation worker started (simulation_mode=%v)", simulationMode)
 
 	aiCfg := ai.LoadConfigFromEnv()
@@ -155,13 +160,7 @@ func main() {
 		model := strings.TrimSpace(getEnv("LLM_MODEL", ""))
 		base := strings.TrimSpace(getEnv("LLM_BASE_URL", ""))
 		if model != "" && base != "" {
-			ctxVerify, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			err := ai.VerifyChatBackend(ctxVerify, base, strings.TrimSpace(getEnv("LLM_API_KEY", "")))
-			cancel()
-			if err != nil {
-				log.Fatalf("AI_ENABLED=true but LLM backend unreachable at %s: %v", base, err)
-			}
-			slog.Info("llm backend reachable", "base_url", strings.TrimSuffix(base, "/"))
+			go probeOptionalAIBackend(serviceContext, base, strings.TrimSpace(getEnv("LLM_API_KEY", "")))
 		}
 
 		// Phase 27 WS5 follow-up — TTL prune loop for conversation history.
@@ -171,11 +170,11 @@ func main() {
 		if pruneCfg.Enabled() {
 			log.Printf("🧹 Chat session prune loop: ttl=%dd interval=%v startup_delay=%v",
 				pruneCfg.TTLDays, pruneCfg.Interval, pruneCfg.StartupDelay)
-			go farmguardian.StartPruneLoop(context.Background(), db.New(pool), pruneCfg, slog.Default())
+			go farmguardian.StartPruneLoop(serviceContext, db.New(pool), pruneCfg, slog.Default())
 		} else {
 			log.Printf("🧹 Chat session prune loop: disabled (CHAT_SESSION_TTL_DAYS=%d)", pruneCfg.TTLDays)
 		}
-		farmguardian.StartAutoDormantLoop(context.Background())
+		farmguardian.StartAutoDormantLoop(serviceContext)
 	}
 
 	fileStore, fileCfg, err := filestorage.NewFromEnv(context.Background())
@@ -192,8 +191,39 @@ func main() {
 	}
 	addr := fmt.Sprintf(":%s", port)
 	log.Printf("🌱 gr33n API running on http://localhost%s", addr)
-	if err := newHTTPServer(addr, wrapHTTPMiddleware(mux)).ListenAndServe(); err != nil {
+	if err := runHTTPServer(serviceContext, newHTTPServer(addr, wrapHTTPMiddleware(mux))); err != nil {
 		log.Fatalf("❌ Server error: %v", err)
+	}
+}
+
+func probeOptionalAIBackend(ctx context.Context, base, key string) {
+	probeContext, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	if err := ai.VerifyChatBackend(probeContext, base, key); err != nil {
+		slog.Warn("optional AI backend unavailable; core API and automation remain running")
+		return
+	}
+	slog.Info("optional AI backend reachable")
+}
+
+func runHTTPServer(ctx context.Context, server *http.Server) error {
+	finished := make(chan error, 1)
+	go func() { finished <- server.ListenAndServe() }()
+	select {
+	case err := <-finished:
+		return err
+	case <-ctx.Done():
+		shutdownContext, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdownContext); err != nil {
+			_ = server.Close()
+			return err
+		}
+		err := <-finished
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
 	}
 }
 
