@@ -2,12 +2,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -47,6 +51,143 @@ func TestPhase113_LoginRateLimit(t *testing.T) {
 		t.Fatal("expected Retry-After header on 429")
 	}
 	last.Body.Close()
+}
+
+func TestPhase221_FarmListBoundToIdentity(t *testing.T) {
+	userID := uuid.New()
+	if _, err := testPool.Exec(context.Background(), `INSERT INTO auth.users (id, email) VALUES ($1, $2)`, userID, userID.String()+"@scope.test"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM auth.users WHERE id = $1`, userID)
+	})
+	token, err := IssueToken("isolated-user", time.Hour, map[string]any{"user_id": userID.String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := authGet(t, token, "/farms")
+	expectStatus(t, response, http.StatusOK)
+	defer response.Body.Close()
+	var farms []map[string]any
+	if err := json.NewDecoder(response.Body).Decode(&farms); err != nil {
+		t.Fatal(err)
+	}
+	if len(farms) != 0 {
+		t.Fatal("user without memberships received farms")
+	}
+	foreign := authGet(t, token, "/farms?user_id="+smokeDevUserUUID)
+	defer foreign.Body.Close()
+	expectStatus(t, foreign, http.StatusForbidden)
+}
+
+func TestPhase221_TargetedActivation(t *testing.T) {
+	userID := uuid.New()
+	email := userID.String() + "@activation.test"
+	if _, err := testPool.Exec(context.Background(), `INSERT INTO auth.users (id, email) VALUES ($1, $2)`, userID, email); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM auth.users WHERE id = $1`, userID)
+	})
+	admin := smokeJWT(t)
+	createCode := func(target string) string {
+		body := map[string]any{"ttl_hours": 1}
+		if target != "" {
+			body["target_email"] = target
+		}
+		response := authPost(t, admin, "/auth/invites", body)
+		defer response.Body.Close()
+		expectStatus(t, response, http.StatusCreated)
+		code := decodeMap(t, response)["code"].(string)
+		t.Cleanup(func() {
+			_, _ = testPool.Exec(context.Background(), `DELETE FROM auth.registration_invites WHERE code = $1`, code)
+		})
+		return code
+	}
+	expired := createCode(email)
+	if _, err := testPool.Exec(context.Background(), `UPDATE auth.registration_invites SET expires_at = NOW() - INTERVAL '1 hour' WHERE code = $1`, expired); err != nil {
+		t.Fatal(err)
+	}
+	for _, code := range []string{"", createCode(""), createCode("other@activation.test"), expired} {
+		response := postNoAuth("/auth/register", map[string]any{
+			"email": email, "password": "rejected-password", "invite_code": code,
+		})
+		expectStatus(t, response, http.StatusForbidden)
+		response.Body.Close()
+	}
+	validCode := createCode(email)
+	response := postNoAuth("/auth/register", map[string]any{
+		"email": email, "password": "accepted-password", "invite_code": validCode,
+	})
+	expectStatus(t, response, http.StatusOK)
+	response.Body.Close()
+	var hash []byte
+	if err := testPool.QueryRow(context.Background(), `SELECT password_hash FROM auth.users WHERE id = $1`, userID).Scan(&hash); err != nil {
+		t.Fatal(err)
+	}
+	if err := bcrypt.CompareHashAndPassword(hash, []byte("accepted-password")); err != nil {
+		t.Fatal("targeted activation did not set the expected password")
+	}
+	response = postNoAuth("/auth/register", map[string]any{
+		"email": uuid.NewString() + "@reuse.test", "password": "another-password", "invite_code": validCode,
+	})
+	expectStatus(t, response, http.StatusForbidden)
+	response.Body.Close()
+}
+
+func TestPhase221_InviteAdministrationDeniedToOrdinaryUsers(t *testing.T) {
+	token, err := IssueToken("ordinary-user", time.Hour, map[string]any{"user_id": uuid.NewString()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := authGet(t, token, "/auth/invites")
+	defer list.Body.Close()
+	expectStatus(t, list, http.StatusForbidden)
+	create := authPost(t, token, "/auth/invites", map[string]any{})
+	defer create.Body.Close()
+	expectStatus(t, create, http.StatusForbidden)
+}
+
+func TestPhase221_InviteConcurrentRedemption(t *testing.T) {
+	create := authPost(t, smokeJWT(t), "/auth/invites", map[string]any{})
+	expectStatus(t, create, http.StatusCreated)
+	code := decodeMap(t, create)["code"].(string)
+	create.Body.Close()
+	emails := []string{uuid.NewString() + "@race.test", uuid.NewString() + "@race.test"}
+	t.Cleanup(func() {
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM auth.registration_invites WHERE code = $1`, code)
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM gr33ncore.profiles WHERE email = ANY($1::text[])`, emails)
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM auth.users WHERE email = ANY($1::text[])`, emails)
+	})
+	results := make(chan int, len(emails))
+	var workers sync.WaitGroup
+	for _, email := range emails {
+		workers.Add(1)
+		go func(email string) {
+			defer workers.Done()
+			body, _ := json.Marshal(map[string]string{"email": email, "password": "concurrent-password", "invite_code": code})
+			response, err := http.Post(testServer.URL+"/auth/register", "application/json", bytes.NewReader(body))
+			if err != nil {
+				results <- 0
+				return
+			}
+			defer response.Body.Close()
+			results <- response.StatusCode
+		}(email)
+	}
+	workers.Wait()
+	close(results)
+	counts := map[int]int{}
+	for status := range results {
+		counts[status]++
+	}
+	if counts[http.StatusCreated] != 1 || counts[http.StatusForbidden] != 1 {
+		t.Fatalf("one invitation must create exactly one account: %v", counts)
+	}
+	var accounts int
+	if err := testPool.QueryRow(context.Background(), `SELECT COUNT(*) FROM auth.users WHERE email = ANY($1::text[])`, emails).Scan(&accounts); err != nil || accounts != 1 {
+		t.Fatalf("accounts = %d, error = %v", accounts, err)
+	}
 }
 
 func TestPhase113_PasswordChangeDBUser(t *testing.T) {

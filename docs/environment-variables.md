@@ -25,7 +25,7 @@ The API loads `.env` and `.env.local` automatically when started from the repo r
 | `AUTH_DEBUG_LOG` | off | Log auth rejection reasons (no tokens) |
 | `ADMIN_USERNAME` | `admin` | Env-admin username |
 | `ADMIN_PASSWORD_HASH` | — | bcrypt hash (prefer `~/.gr33n/admin.hash`) |
-| `ADMIN_BIND_USER_ID` | demo UUID | JWT `user_id` for env-admin |
+| `ADMIN_BIND_USER_ID` | demo UUID | JWT `user_id` for env-admin and sole server registration-invite administrator. Set to a verified operator account UUID in production; farm ownership alone does not grant server-wide invitation authority. |
 | `ADMIN_BIND_EMAIL` | `dev@gr33n.local` | JWT email for env-admin |
 | `OPENAPI_UI` | on in `-tags dev` | Serve `/openapi` Redoc browser (`true`/`false`) |
 

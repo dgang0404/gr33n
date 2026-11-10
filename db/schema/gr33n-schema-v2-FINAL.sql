@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS auth.users (
 );
 
 CREATE TABLE IF NOT EXISTS auth.registration_invites (
+    target_email TEXT,
     id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     code       TEXT UNIQUE NOT NULL,
     created_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,

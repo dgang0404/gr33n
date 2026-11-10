@@ -14,6 +14,8 @@ Format: coarse era blocks for early history, then per-phase entries from Phase 1
 
 ### Bug fixes
 
+- Registration now requires an email-targeted administrator invitation to activate pending accounts. Invite redemption is transactional and single-use; invite administration is restricted to `ADMIN_BIND_USER_ID`. Apply the Phase 221 migration and configure that operator UUID before upgrading.
+- Farm listing is limited to the authenticated user's memberships; cross-user enumeration is rejected.
 - Per-device Pi keys now work on the mixed-auth device polling route. Device-key requests are limited to their farm and their own device; legacy shared keys can remain disabled.
 - Zone **How it connects** pipeline links now navigate (sensors → comfort → automation → controls → device); hover still highlights the sidebar tab
 - **GPIO board** and **Pi setup** pages no longer request `/farms/undefined` when farm context is missing

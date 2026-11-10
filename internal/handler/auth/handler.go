@@ -202,90 +202,83 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	q := db.New(h.pool)
-
-	existing, err := q.GetAuthUserByEmail(r.Context(), &body.Email)
-	if err == nil {
-		if existing.PasswordHash != nil {
-			httputil.WriteError(w, http.StatusConflict, "user already exists")
+	transaction, err := h.pool.Begin(r.Context())
+	if err != nil {
+		httputil.WriteError(w, http.StatusInternalServerError, "could not start registration")
+		return
+	}
+	defer transaction.Rollback(r.Context())
+	queries := db.New(transaction)
+	existing, lookupErr := queries.GetAuthUserByEmail(r.Context(), &body.Email)
+	pending := lookupErr == nil && existing.PasswordHash == nil
+	if lookupErr == nil && !pending {
+		httputil.WriteError(w, http.StatusConflict, "user already exists")
+		return
+	}
+	if lookupErr != nil && !errors.Is(lookupErr, pgx.ErrNoRows) {
+		httputil.WriteError(w, http.StatusInternalServerError, "could not verify account")
+		return
+	}
+	var invite *db.GetRegistrationInviteByCodeRow
+	if pending || mode == authsecurity.RegistrationInvite || strings.TrimSpace(body.InviteCode) != "" {
+		invite, err = validateInviteForRegister(r.Context(), queries, body.InviteCode, body.Email, pending)
+		if err != nil {
+			httputil.WriteError(w, http.StatusForbidden, "valid invitation for this account required")
 			return
 		}
-		const tokenExp = 24 * time.Hour
-		if err := q.UpdateAuthUserPasswordHash(r.Context(), db.UpdateAuthUserPasswordHashParams{
-			ID:           existing.ID,
-			PasswordHash: hash,
+	}
+	userID := existing.ID
+	status := http.StatusOK
+	if pending {
+		result, err := transaction.Exec(r.Context(), `UPDATE auth.users SET password_hash = $2 WHERE id = $1 AND password_hash IS NULL`, userID, hash)
+		if err != nil || result.RowsAffected() != 1 {
+			httputil.WriteError(w, http.StatusConflict, "account already activated or unavailable")
+			return
+		}
+	} else {
+		authUser, err := queries.CreateAuthUser(r.Context(), db.CreateAuthUserParams{
+			Email: &body.Email, PasswordHash: hash,
+		})
+		if err != nil {
+			httputil.WriteError(w, http.StatusConflict, "could not create account")
+			return
+		}
+		userID = authUser.ID
+		status = http.StatusCreated
+		fullName := body.FullName
+		if fullName == "" {
+			fullName = body.Email
+		}
+		if _, err := queries.CreateProfile(r.Context(), db.CreateProfileParams{
+			UserID: userID, FullName: &fullName, Email: body.Email,
+			Role: commontypes.UserRoleEnum("user"), Preferences: []byte("{}"),
 		}); err != nil {
-			httputil.WriteError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		token, err := h.issueToken(body.Email, tokenExp, map[string]any{
-			"user_id": existing.ID.String(),
-			"email":   body.Email,
-		})
-		if err != nil {
-			httputil.WriteError(w, http.StatusInternalServerError, "could not issue token")
-			return
-		}
-		httputil.WriteJSON(w, http.StatusOK, map[string]any{
-			"token":      token,
-			"expires_in": int(tokenExp.Seconds()),
-			"user_id":    existing.ID.String(),
-		})
-		return
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		httputil.WriteError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	var invite *db.AuthRegistrationInvite
-	if mode == authsecurity.RegistrationInvite {
-		invite, err = h.validateInviteForRegister(r.Context(), body.InviteCode)
-		if err != nil {
-			httputil.WriteError(w, http.StatusForbidden, err.Error())
+			httputil.WriteError(w, http.StatusInternalServerError, "could not create profile")
 			return
 		}
 	}
-
-	authUser, err := q.CreateAuthUser(r.Context(), db.CreateAuthUserParams{
-		Email:        &body.Email,
-		PasswordHash: hash,
-	})
-	if err != nil {
-		httputil.WriteError(w, http.StatusInternalServerError, "failed to create user: "+err.Error())
-		return
-	}
-	h.consumeInvite(r.Context(), invite, authUser.ID)
-
-	fullName := body.FullName
-	if fullName == "" {
-		fullName = body.Email
-	}
-	_, err = q.CreateProfile(r.Context(), db.CreateProfileParams{
-		UserID:      authUser.ID,
-		FullName:    &fullName,
-		Email:       body.Email,
-		Role:        commontypes.UserRoleEnum("user"),
-		Preferences: []byte("{}"),
-	})
-	if err != nil {
-		httputil.WriteError(w, http.StatusInternalServerError, "failed to create profile: "+err.Error())
+	if err := consumeInvite(r.Context(), queries, invite, userID); err != nil {
+		httputil.WriteError(w, http.StatusForbidden, "invitation no longer available")
 		return
 	}
 
 	const tokenExp = 24 * time.Hour
 	token, err := h.issueToken(body.Email, tokenExp, map[string]any{
-		"user_id": authUser.ID.String(),
+		"user_id": userID.String(),
 		"email":   body.Email,
 	})
 	if err != nil {
 		httputil.WriteError(w, http.StatusInternalServerError, "could not issue token")
 		return
 	}
-	httputil.WriteJSON(w, http.StatusCreated, map[string]any{
+	if err := transaction.Commit(r.Context()); err != nil {
+		httputil.WriteError(w, http.StatusInternalServerError, "could not complete registration")
+		return
+	}
+	httputil.WriteJSON(w, status, map[string]any{
 		"token":      token,
 		"expires_in": int(tokenExp.Seconds()),
-		"user_id":    authUser.ID.String(),
+		"user_id":    userID.String(),
 	})
 }
 

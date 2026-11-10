@@ -213,7 +213,7 @@ paths:
     post:
       tags: [auth]
       summary: Register a new user
-      description: Creates auth.users + profiles row. Invited users (null password) can set password here.
+      description: Creates an account and profile atomically. Pending accounts require an unused administrator-issued invitation whose target_email exactly matches the account email, even in open mode. Invitation redemption is single-use.
       requestBody:
         required: true
         content:
@@ -225,7 +225,7 @@ paths:
                 email: { type: string, format: email }
                 password: { type: string, format: password, minLength: 8 }
                 full_name: { type: string }
-                invite_code: { type: string, description: Required when REGISTRATION_MODE=invite }
+                invite_code: { type: string, description: Required in invite mode and always for pending-account activation }
       responses:
         "201":
           description: User registered
@@ -266,6 +266,7 @@ paths:
     get:
       tags: [auth]
       summary: List active registration invite codes
+      description: Restricted to the server registration administrator configured by ADMIN_BIND_USER_ID.
       security: [{ bearerAuth: [] }]
       responses:
         "200":
@@ -273,6 +274,7 @@ paths:
     post:
       tags: [auth]
       summary: Create a registration invite code
+      description: Restricted to the server registration administrator. Deliver targeted codes privately to the intended recipient after verifying their identity.
       security: [{ bearerAuth: [] }]
       requestBody:
         content:
@@ -281,6 +283,7 @@ paths:
               type: object
               properties:
                 ttl_hours: { type: integer, minimum: 1, maximum: 720 }
+                target_email: { type: string, format: email, description: Required to activate a pre-created account; otherwise optional for new-account signup }
       responses:
         "201":
           description: Invite created
@@ -712,7 +715,7 @@ paths:
           in: query
           required: false
           schema: { type: string, format: uuid }
-          description: Filter by user membership. Omit to list all farms.
+          description: Must match the authenticated user. Omit to list only that user's farms. Cross-user queries are forbidden outside explicit development bypass.
       responses:
         "200":
           description: List of farms

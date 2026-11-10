@@ -6,7 +6,9 @@ import (
 	"encoding/base32"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"net/mail"
 	"strings"
 	"time"
 
@@ -39,6 +41,9 @@ func generateInviteCode() (string, error) {
 
 // CreateInvite handles POST /auth/invites (JWT required).
 func (h *Handler) CreateInvite(w http.ResponseWriter, r *http.Request) {
+	if !h.requireInviteAdmin(w, r) {
+		return
+	}
 	if h.registrationMode() == authsecurity.RegistrationClosed {
 		httputil.WriteError(w, http.StatusForbidden, "registration is closed on this server")
 		return
@@ -49,9 +54,22 @@ func (h *Handler) CreateInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		TTLHours *int `json:"ttl_hours"`
+		TTLHours    *int    `json:"ttl_hours"`
+		TargetEmail *string `json:"target_email"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		httputil.WriteError(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	if body.TargetEmail != nil {
+		email := strings.TrimSpace(*body.TargetEmail)
+		address, err := mail.ParseAddress(email)
+		if err != nil || len(email) > 254 || address.Address != email {
+			httputil.WriteError(w, http.StatusBadRequest, "invalid target_email")
+			return
+		}
+		body.TargetEmail = &email
+	}
 
 	ttl := defaultInviteTTL
 	if body.TTLHours != nil && *body.TTLHours > 0 && *body.TTLHours <= 24*30 {
@@ -66,36 +84,42 @@ func (h *Handler) CreateInvite(w http.ResponseWriter, r *http.Request) {
 	q := db.New(h.pool)
 	createdBy := pgtype.UUID{Bytes: userID, Valid: true}
 	row, err := q.CreateRegistrationInvite(r.Context(), db.CreateRegistrationInviteParams{
-		Code:      code,
-		CreatedBy: createdBy,
-		ExpiresAt: time.Now().Add(ttl),
+		Code:        code,
+		CreatedBy:   createdBy,
+		ExpiresAt:   time.Now().Add(ttl),
+		TargetEmail: body.TargetEmail,
 	})
 	if err != nil {
-		httputil.WriteError(w, http.StatusInternalServerError, err.Error())
+		httputil.WriteError(w, http.StatusInternalServerError, "could not create invitation")
 		return
 	}
 	httputil.WriteJSON(w, http.StatusCreated, map[string]any{
-		"code":       row.Code,
-		"expires_at": row.ExpiresAt,
-		"id":         row.ID.String(),
+		"code":         row.Code,
+		"expires_at":   row.ExpiresAt,
+		"id":           row.ID.String(),
+		"target_email": row.TargetEmail,
 	})
 }
 
 // ListInvites handles GET /auth/invites (JWT required).
 func (h *Handler) ListInvites(w http.ResponseWriter, r *http.Request) {
+	if !h.requireInviteAdmin(w, r) {
+		return
+	}
 	q := db.New(h.pool)
 	rows, err := q.ListActiveRegistrationInvites(r.Context())
 	if err != nil {
-		httputil.WriteError(w, http.StatusInternalServerError, err.Error())
+		httputil.WriteError(w, http.StatusInternalServerError, "could not list invitations")
 		return
 	}
 	out := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
 		item := map[string]any{
-			"id":         row.ID.String(),
-			"code":       row.Code,
-			"expires_at": row.ExpiresAt,
-			"created_at": row.CreatedAt,
+			"id":           row.ID.String(),
+			"code":         row.Code,
+			"expires_at":   row.ExpiresAt,
+			"created_at":   row.CreatedAt,
+			"target_email": row.TargetEmail,
 		}
 		if row.CreatedBy.Valid {
 			item["created_by"] = uuid.UUID(row.CreatedBy.Bytes).String()
@@ -105,13 +129,21 @@ func (h *Handler) ListInvites(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSON(w, http.StatusOK, map[string]any{"invites": out})
 }
 
-func (h *Handler) validateInviteForRegister(ctx context.Context, code string) (*db.AuthRegistrationInvite, error) {
+func (h *Handler) requireInviteAdmin(w http.ResponseWriter, r *http.Request) bool {
+	userID, ok := authctx.UserID(r.Context())
+	if !ok || h.adminBindUserID == uuid.Nil || userID != h.adminBindUserID {
+		httputil.WriteError(w, http.StatusForbidden, "server registration administrator required")
+		return false
+	}
+	return true
+}
+
+func validateInviteForRegister(ctx context.Context, queries *db.Queries, code, email string, requireTarget bool) (*db.GetRegistrationInviteByCodeRow, error) {
 	code = strings.TrimSpace(code)
 	if code == "" {
 		return nil, errors.New("invite_code required")
 	}
-	q := db.New(h.pool)
-	row, err := q.GetRegistrationInviteByCode(ctx, code)
+	row, err := queries.GetRegistrationInviteByCode(ctx, code)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, errors.New("invalid or expired invite code")
@@ -124,16 +156,28 @@ func (h *Handler) validateInviteForRegister(ctx context.Context, code string) (*
 	if time.Now().After(row.ExpiresAt) {
 		return nil, errors.New("invalid or expired invite code")
 	}
+	if requireTarget && row.TargetEmail == nil {
+		return nil, errors.New("targeted invitation required")
+	}
+	if row.TargetEmail != nil && *row.TargetEmail != email {
+		return nil, errors.New("invitation does not match account")
+	}
 	return &row, nil
 }
 
-func (h *Handler) consumeInvite(ctx context.Context, invite *db.AuthRegistrationInvite, userID uuid.UUID) {
+func consumeInvite(ctx context.Context, queries *db.Queries, invite *db.GetRegistrationInviteByCodeRow, userID uuid.UUID) error {
 	if invite == nil {
-		return
+		return nil
 	}
-	q := db.New(h.pool)
-	_ = q.MarkRegistrationInviteUsed(ctx, db.MarkRegistrationInviteUsedParams{
+	count, err := queries.MarkRegistrationInviteUsed(ctx, db.MarkRegistrationInviteUsedParams{
 		ID:     invite.ID,
 		UsedBy: pgtype.UUID{Bytes: userID, Valid: true},
 	})
+	if err != nil {
+		return err
+	}
+	if count != 1 {
+		return errors.New("invitation no longer available")
+	}
+	return nil
 }

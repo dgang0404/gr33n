@@ -14,21 +14,28 @@ import (
 )
 
 const createRegistrationInvite = `-- name: CreateRegistrationInvite :one
-INSERT INTO auth.registration_invites (code, created_by, expires_at)
-VALUES ($1, $2, $3)
-RETURNING id, code, created_by, expires_at, used_by, used_at, created_at
+INSERT INTO auth.registration_invites (code, created_by, expires_at, target_email)
+VALUES ($1, $2, $3, $4)
+RETURNING target_email, id, code, created_by, expires_at, used_by, used_at, created_at
 `
 
 type CreateRegistrationInviteParams struct {
-	Code      string      `db:"code" json:"code"`
-	CreatedBy pgtype.UUID `db:"created_by" json:"created_by"`
-	ExpiresAt time.Time   `db:"expires_at" json:"expires_at"`
+	Code        string      `db:"code" json:"code"`
+	CreatedBy   pgtype.UUID `db:"created_by" json:"created_by"`
+	ExpiresAt   time.Time   `db:"expires_at" json:"expires_at"`
+	TargetEmail *string     `db:"target_email" json:"target_email"`
 }
 
 func (q *Queries) CreateRegistrationInvite(ctx context.Context, arg CreateRegistrationInviteParams) (AuthRegistrationInvite, error) {
-	row := q.db.QueryRow(ctx, createRegistrationInvite, arg.Code, arg.CreatedBy, arg.ExpiresAt)
+	row := q.db.QueryRow(ctx, createRegistrationInvite,
+		arg.Code,
+		arg.CreatedBy,
+		arg.ExpiresAt,
+		arg.TargetEmail,
+	)
 	var i AuthRegistrationInvite
 	err := row.Scan(
+		&i.TargetEmail,
 		&i.ID,
 		&i.Code,
 		&i.CreatedBy,
@@ -42,17 +49,29 @@ func (q *Queries) CreateRegistrationInvite(ctx context.Context, arg CreateRegist
 
 const getRegistrationInviteByCode = `-- name: GetRegistrationInviteByCode :one
 
-SELECT id, code, created_by, expires_at, used_by, used_at, created_at
+SELECT id, code, created_by, expires_at, used_by, used_at, created_at, target_email
 FROM auth.registration_invites
 WHERE code = $1
+FOR UPDATE
 `
+
+type GetRegistrationInviteByCodeRow struct {
+	ID          uuid.UUID          `db:"id" json:"id"`
+	Code        string             `db:"code" json:"code"`
+	CreatedBy   pgtype.UUID        `db:"created_by" json:"created_by"`
+	ExpiresAt   time.Time          `db:"expires_at" json:"expires_at"`
+	UsedBy      pgtype.UUID        `db:"used_by" json:"used_by"`
+	UsedAt      pgtype.Timestamptz `db:"used_at" json:"used_at"`
+	CreatedAt   time.Time          `db:"created_at" json:"created_at"`
+	TargetEmail *string            `db:"target_email" json:"target_email"`
+}
 
 // ============================================================
 // Queries: auth.registration_invites
 // ============================================================
-func (q *Queries) GetRegistrationInviteByCode(ctx context.Context, code string) (AuthRegistrationInvite, error) {
+func (q *Queries) GetRegistrationInviteByCode(ctx context.Context, code string) (GetRegistrationInviteByCodeRow, error) {
 	row := q.db.QueryRow(ctx, getRegistrationInviteByCode, code)
-	var i AuthRegistrationInvite
+	var i GetRegistrationInviteByCodeRow
 	err := row.Scan(
 		&i.ID,
 		&i.Code,
@@ -61,27 +80,39 @@ func (q *Queries) GetRegistrationInviteByCode(ctx context.Context, code string) 
 		&i.UsedBy,
 		&i.UsedAt,
 		&i.CreatedAt,
+		&i.TargetEmail,
 	)
 	return i, err
 }
 
 const listActiveRegistrationInvites = `-- name: ListActiveRegistrationInvites :many
-SELECT id, code, created_by, expires_at, used_by, used_at, created_at
+SELECT id, code, created_by, expires_at, used_by, used_at, created_at, target_email
 FROM auth.registration_invites
 WHERE used_at IS NULL AND expires_at > NOW()
 ORDER BY created_at DESC
 LIMIT 100
 `
 
-func (q *Queries) ListActiveRegistrationInvites(ctx context.Context) ([]AuthRegistrationInvite, error) {
+type ListActiveRegistrationInvitesRow struct {
+	ID          uuid.UUID          `db:"id" json:"id"`
+	Code        string             `db:"code" json:"code"`
+	CreatedBy   pgtype.UUID        `db:"created_by" json:"created_by"`
+	ExpiresAt   time.Time          `db:"expires_at" json:"expires_at"`
+	UsedBy      pgtype.UUID        `db:"used_by" json:"used_by"`
+	UsedAt      pgtype.Timestamptz `db:"used_at" json:"used_at"`
+	CreatedAt   time.Time          `db:"created_at" json:"created_at"`
+	TargetEmail *string            `db:"target_email" json:"target_email"`
+}
+
+func (q *Queries) ListActiveRegistrationInvites(ctx context.Context) ([]ListActiveRegistrationInvitesRow, error) {
 	rows, err := q.db.Query(ctx, listActiveRegistrationInvites)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []AuthRegistrationInvite{}
+	items := []ListActiveRegistrationInvitesRow{}
 	for rows.Next() {
-		var i AuthRegistrationInvite
+		var i ListActiveRegistrationInvitesRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.Code,
@@ -90,6 +121,7 @@ func (q *Queries) ListActiveRegistrationInvites(ctx context.Context) ([]AuthRegi
 			&i.UsedBy,
 			&i.UsedAt,
 			&i.CreatedAt,
+			&i.TargetEmail,
 		); err != nil {
 			return nil, err
 		}
@@ -101,10 +133,10 @@ func (q *Queries) ListActiveRegistrationInvites(ctx context.Context) ([]AuthRegi
 	return items, nil
 }
 
-const markRegistrationInviteUsed = `-- name: MarkRegistrationInviteUsed :exec
+const markRegistrationInviteUsed = `-- name: MarkRegistrationInviteUsed :execrows
 UPDATE auth.registration_invites
 SET used_by = $2, used_at = NOW()
-WHERE id = $1 AND used_at IS NULL
+WHERE id = $1 AND used_at IS NULL AND expires_at > NOW()
 `
 
 type MarkRegistrationInviteUsedParams struct {
@@ -112,7 +144,10 @@ type MarkRegistrationInviteUsedParams struct {
 	UsedBy pgtype.UUID `db:"used_by" json:"used_by"`
 }
 
-func (q *Queries) MarkRegistrationInviteUsed(ctx context.Context, arg MarkRegistrationInviteUsedParams) error {
-	_, err := q.db.Exec(ctx, markRegistrationInviteUsed, arg.ID, arg.UsedBy)
-	return err
+func (q *Queries) MarkRegistrationInviteUsed(ctx context.Context, arg MarkRegistrationInviteUsedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markRegistrationInviteUsed, arg.ID, arg.UsedBy)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

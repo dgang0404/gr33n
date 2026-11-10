@@ -392,7 +392,7 @@ type Querier interface {
 	// ============================================================
 	// Queries: auth.registration_invites
 	// ============================================================
-	GetRegistrationInviteByCode(ctx context.Context, code string) (AuthRegistrationInvite, error)
+	GetRegistrationInviteByCode(ctx context.Context, code string) (GetRegistrationInviteByCodeRow, error)
 	GetScheduleByID(ctx context.Context, id int64) (Gr33ncoreSchedule, error)
 	GetSensorByID(ctx context.Context, id int64) (Gr33ncoreSensor, error)
 	GetSensorReadingStats(ctx context.Context, arg GetSensorReadingStatsParams) (GetSensorReadingStatsRow, error)
@@ -467,7 +467,7 @@ type Querier interface {
 	// bound schedule are dispatched automatically (unscheduled programs are
 	// template-only and require an explicit "run now" API call, added later).
 	ListActivePrograms(ctx context.Context) ([]Gr33nfertigationProgram, error)
-	ListActiveRegistrationInvites(ctx context.Context) ([]AuthRegistrationInvite, error)
+	ListActiveRegistrationInvites(ctx context.Context) ([]ListActiveRegistrationInvitesRow, error)
 	ListActiveSchedules(ctx context.Context) ([]Gr33ncoreSchedule, error)
 	ListActuatorEventsByActuator(ctx context.Context, arg ListActuatorEventsByActuatorParams) ([]Gr33ncoreActuatorEvent, error)
 	ListActuatorEventsBySchedule(ctx context.Context, arg ListActuatorEventsByScheduleParams) ([]Gr33ncoreActuatorEvent, error)
@@ -693,7 +693,7 @@ type Querier interface {
 	MarkInsertCommonsBundleDelivered(ctx context.Context, arg MarkInsertCommonsBundleDeliveredParams) (Gr33ncoreInsertCommonsBundle, error)
 	MarkInsertCommonsBundleDeliveryFailed(ctx context.Context, arg MarkInsertCommonsBundleDeliveryFailedParams) (Gr33ncoreInsertCommonsBundle, error)
 	MarkProgramTriggered(ctx context.Context, arg MarkProgramTriggeredParams) (Gr33nfertigationProgram, error)
-	MarkRegistrationInviteUsed(ctx context.Context, arg MarkRegistrationInviteUsedParams) error
+	MarkRegistrationInviteUsed(ctx context.Context, arg MarkRegistrationInviteUsedParams) (int64, error)
 	MarkScheduleTriggered(ctx context.Context, arg MarkScheduleTriggeredParams) (Gr33ncoreSchedule, error)
 	MarkStaleDevicesOffline(ctx context.Context, dollar_1 int64) ([]MarkStaleDevicesOfflineRow, error)
 	MergeFarmMetaData(ctx context.Context, arg MergeFarmMetaDataParams) (Gr33ncoreFarm, error)

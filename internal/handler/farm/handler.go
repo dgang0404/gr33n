@@ -20,8 +20,8 @@ import (
 	db "gr33n-api/internal/db"
 	"gr33n-api/internal/farmauthz"
 	"gr33n-api/internal/farmbootstrap"
-	"gr33n-api/internal/farmmodules"
 	"gr33n-api/internal/farmguardian"
+	"gr33n-api/internal/farmmodules"
 	"gr33n-api/internal/httputil"
 )
 
@@ -63,13 +63,18 @@ func NewHandlerWithQuerier(q db.Querier) *Handler {
 	}
 }
 
-// GET /farms?user_id=<uuid>  (user_id is optional; omit to list all farms)
+// GET /farms?user_id=<uuid>
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 
+	userID, authenticated := authctx.UserID(ctx)
+	if !authenticated && !authctx.FarmAuthzSkip(ctx) {
+		httputil.WriteError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
 	userIDStr := r.URL.Query().Get("user_id")
-	if userIDStr == "" {
+	if userIDStr == "" && authctx.FarmAuthzSkip(ctx) {
 		farms, err := h.q.ListAllFarms(ctx)
 		if err != nil {
 			httputil.WriteError(w, http.StatusInternalServerError, "failed to list farms")
@@ -79,10 +84,17 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	userID, err := uuid.Parse(userIDStr)
-	if err != nil {
-		httputil.WriteError(w, http.StatusBadRequest, "invalid user_id")
-		return
+	if userIDStr != "" {
+		requestedUserID, err := uuid.Parse(userIDStr)
+		if err != nil {
+			httputil.WriteError(w, http.StatusBadRequest, "invalid user_id")
+			return
+		}
+		if !authctx.FarmAuthzSkip(ctx) && requestedUserID != userID {
+			httputil.WriteError(w, http.StatusForbidden, "cannot list another user's farms")
+			return
+		}
+		userID = requestedUserID
 	}
 	farms, err := h.q.ListFarmsForUser(ctx, userID)
 	if err != nil {
