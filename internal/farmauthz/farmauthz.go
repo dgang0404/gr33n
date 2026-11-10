@@ -29,6 +29,9 @@ func RequireFarmMember(w http.ResponseWriter, r *http.Request, q db.Querier, far
 // Pi API key (same secret as POST /sensors/{id}/readings). Trust model matches per-sensor
 // ingest: knowing farm_id and holding PI_API_KEY is sufficient to list that farm's devices.
 func RequireFarmMemberOrPiEdge(w http.ResponseWriter, r *http.Request, q db.Querier, farmID int64) bool {
+	if authctx.DeviceKeyAuth(r.Context()) {
+		return requireDeviceFarm(w, r, q, farmID)
+	}
 	if authctx.PiEdgeAuth(r.Context()) {
 		return true
 	}
@@ -38,10 +41,23 @@ func RequireFarmMemberOrPiEdge(w http.ResponseWriter, r *http.Request, q db.Quer
 // RequireFarmOperateOrPiEdge allows Pi edge auth (shared or device key) for
 // operate-level mutations such as automated mixing-event audit rows.
 func RequireFarmOperateOrPiEdge(w http.ResponseWriter, r *http.Request, q db.Querier, farmID int64) bool {
+	if authctx.DeviceKeyAuth(r.Context()) {
+		return requireDeviceFarm(w, r, q, farmID)
+	}
 	if authctx.PiEdgeAuth(r.Context()) {
 		return true
 	}
 	return RequireFarmOperate(w, r, q, farmID)
+}
+
+func requireDeviceFarm(w http.ResponseWriter, r *http.Request, q db.Querier, farmID int64) bool {
+	deviceID, _ := authctx.DeviceKeyDeviceID(r.Context())
+	device, err := q.GetDeviceByID(r.Context(), deviceID)
+	if err != nil || device.FarmID != farmID {
+		httputil.WriteError(w, http.StatusForbidden, "device key does not belong to this farm")
+		return false
+	}
+	return true
 }
 
 func requireFarmAccess(w http.ResponseWriter, r *http.Request, q db.Querier, farmID int64, uid uuid.UUID) bool {

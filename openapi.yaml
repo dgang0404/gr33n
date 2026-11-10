@@ -1327,11 +1327,14 @@ paths:
       tags: [devices]
       summary: List devices for a farm
       description: |
-        Dashboard users send a JWT. Edge gateways (Pi, MQTT bridge) may use `X-API-Key`
-        with the same `PI_API_KEY` as sensor ingest, to poll `config.pending_command` for tasking.
+        Dashboard users send a JWT and must belong to the farm. Edge gateways may
+        use X-Device-Key or Authorization: Device; only the authenticated device is
+        returned, and requests for another farm are forbidden. Legacy X-API-Key
+        remains available only when shared-key authentication is enabled.
       security:
         - { bearerAuth: [] }
         - { apiKeyAuth: [] }
+        - { deviceKeyAuth: [] }
       parameters:
         - { $ref: "#/components/parameters/ID" }
       responses:
@@ -3502,8 +3505,8 @@ paths:
       description: |
         Creates a mixing event for a reservoir. Optional `components` entries are recorded as
         inventory draws against natural-farming input definitions / batches. Reservoir must
-        belong to the same farm.
-      security: [{ bearerAuth: [] }]
+        belong to the same farm. Edge device keys must belong to that farm.
+      security: [{ bearerAuth: [] }, { apiKeyAuth: [] }, { deviceKeyAuth: [] }]
       parameters:
         - { $ref: "#/components/parameters/ID" }
       requestBody:

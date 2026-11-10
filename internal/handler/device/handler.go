@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"gr33n-api/internal/authctx"
 	db "gr33n-api/internal/db"
 	"gr33n-api/internal/farmauthz"
 	"gr33n-api/internal/httputil"
@@ -103,6 +104,15 @@ func (h *Handler) ListByFarm(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		httputil.WriteError(w, http.StatusInternalServerError, "failed to list devices")
 		return
+	}
+	if deviceID, scoped := authctx.DeviceKeyDeviceID(r.Context()); scoped {
+		owned := make([]db.Gr33ncoreDevice, 0, 1)
+		for _, device := range devices {
+			if device.ID == deviceID {
+				owned = append(owned, device)
+			}
+		}
+		devices = owned
 	}
 	httputil.WriteJSON(w, http.StatusOK, devices)
 }

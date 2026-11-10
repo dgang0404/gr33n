@@ -52,13 +52,17 @@ func requireAPIKey(next http.Handler) http.Handler {
 	})
 }
 
-// requireJWTOrPiEdge allows dashboard JWT or the shared Pi API key (no JWT).
+// requireJWTOrPiEdge allows dashboard JWT or scoped Pi edge credentials.
 // Used for GET /farms/{id}/devices so edge gateways can poll pending_command in production.
 func requireJWTOrPiEdge(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isDevAuthBypass() {
 			ctx := devBypassContext(r)
 			next.ServeHTTP(w, r.WithContext(ctx))
+			return
+		}
+		if deviceapikey.ExtractFromRequest(r.Header.Get("X-Device-Key"), r.Header.Get("Authorization")) != "" {
+			requireAPIKey(next).ServeHTTP(w, r)
 			return
 		}
 		key := strings.TrimSpace(r.Header.Get("X-API-Key"))

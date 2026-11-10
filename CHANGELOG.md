@@ -14,6 +14,7 @@ Format: coarse era blocks for early history, then per-phase entries from Phase 1
 
 ### Bug fixes
 
+- Per-device Pi keys now work on the mixed-auth device polling route. Device-key requests are limited to their farm and their own device; legacy shared keys can remain disabled.
 - Zone **How it connects** pipeline links now navigate (sensors → comfort → automation → controls → device); hover still highlights the sidebar tab
 - **GPIO board** and **Pi setup** pages no longer request `/farms/undefined` when farm context is missing
 

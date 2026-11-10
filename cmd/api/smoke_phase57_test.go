@@ -12,6 +12,7 @@ import (
 )
 
 func TestPhase57_DeviceAPIKeyIssueAuthRevoke(t *testing.T) {
+	t.Setenv("PI_LEGACY_KEY_DISABLED", "true")
 	if testPool == nil {
 		t.Skip("testPool unavailable")
 	}
@@ -45,6 +46,40 @@ LIMIT 1`).Scan(&deviceID)
 	patchOK := piPatchWithDeviceKey(t, deviceID, patchBody, apiKey)
 	expectStatus(t, patchOK, http.StatusOK)
 	patchOK.Body.Close()
+
+	for _, testcase := range []struct {
+		path   string
+		header string
+		value  string
+		status int
+	}{
+		{"/farms/1/devices", "X-Device-Key", apiKey, http.StatusOK},
+		{"/farms/1/devices", "Authorization", "Device " + apiKey, http.StatusOK},
+		{"/farms/999999999/devices", "X-Device-Key", apiKey, http.StatusForbidden},
+	} {
+		request, err := http.NewRequest(http.MethodGet, testServer.URL+testcase.path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set(testcase.header, testcase.value)
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expectStatus(t, response, testcase.status)
+		if testcase.status == http.StatusOK {
+			var devices []struct {
+				ID int64 `json:"id"`
+			}
+			if err := json.NewDecoder(response.Body).Decode(&devices); err != nil {
+				t.Fatal(err)
+			}
+			if len(devices) != 1 || devices[0].ID != deviceID {
+				t.Fatalf("device list not scoped to key: %+v", devices)
+			}
+		}
+		response.Body.Close()
+	}
 
 	revokeResp := authPost(t, tok, fmt.Sprintf("/devices/%d/api-keys/%d/revoke", deviceID, keyID), nil)
 	expectStatus(t, revokeResp, http.StatusOK)

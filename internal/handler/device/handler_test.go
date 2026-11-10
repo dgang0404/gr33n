@@ -18,6 +18,49 @@ import (
 
 var errNotFound = errors.New("not found")
 
+func TestListByFarmDeviceKeyScope(t *testing.T) {
+	for _, testcase := range []struct {
+		name       string
+		farmID     int64
+		lookupErr  error
+		wantStatus int
+	}{
+		{"own farm", 7, nil, http.StatusOK},
+		{"foreign farm", 8, nil, http.StatusForbidden},
+		{"missing device", 0, errNotFound, http.StatusForbidden},
+	} {
+		t.Run(testcase.name, func(t *testing.T) {
+			querier := &mockQuerier{
+				getDeviceByIDFn: func(_ context.Context, id int64) (db.Gr33ncoreDevice, error) {
+					return db.Gr33ncoreDevice{ID: id, FarmID: testcase.farmID}, testcase.lookupErr
+				},
+				listDevicesByFarmFn: func(_ context.Context, farmID int64) ([]db.Gr33ncoreDevice, error) {
+					if testcase.wantStatus != http.StatusOK {
+						t.Fatal("unauthorized request reached device list")
+					}
+					return []db.Gr33ncoreDevice{{ID: 1, FarmID: farmID}, {ID: 2, FarmID: farmID}}, nil
+				},
+			}
+			request := httptest.NewRequest(http.MethodGet, "/farms/7/devices", nil)
+			request = request.WithContext(authctx.WithDeviceKeyAuth(request.Context(), 11, 1))
+			response := httptest.NewRecorder()
+			NewHandlerWithQuerier(querier).ListByFarm(response, request)
+			if response.Code != testcase.wantStatus {
+				t.Fatalf("status = %d, want %d: %s", response.Code, testcase.wantStatus, response.Body.String())
+			}
+			if response.Code == http.StatusOK {
+				var devices []db.Gr33ncoreDevice
+				if err := json.Unmarshal(response.Body.Bytes(), &devices); err != nil {
+					t.Fatal(err)
+				}
+				if len(devices) != 1 || devices[0].ID != 1 {
+					t.Fatalf("device key received other devices: %+v", devices)
+				}
+			}
+		})
+	}
+}
+
 type mockQuerier struct {
 	db.Querier
 	updateStatusFn       func(ctx context.Context, arg db.UpdateDeviceStatusParams) (db.Gr33ncoreDevice, error)
