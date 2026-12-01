@@ -45,6 +45,8 @@ its password. See [installation](../INSTALL.md#headless-lan-server-docker-compos
 | `AUTOMATION_SIMULATION_MODE` | `true` | When true, worker logs actions without GPIO |
 | `AUTOMATION_COOLDOWN_SECONDS` | worker default | Min seconds between rule re-fires |
 | `DEVICE_OFFLINE_AFTER_SECONDS` | `900` | Stale heartbeat → offline + alert |
+| `DEVICE_COMMAND_TTL_SECONDS` | `900` | Stop delivering pending commands after this many seconds (`0` disables). |
+| `DEVICE_COMMAND_ACK_TIMEOUT_SECONDS` | `1800` | Mark a claimed command `unknown` after this long without acknowledgement (`0` disables). A late acknowledgement can resolve it; it is not retried. |
 
 ---
 

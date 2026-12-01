@@ -1538,7 +1538,7 @@ paths:
         - { $ref: "#/components/parameters/ID" }
         - name: status
           in: query
-          schema: { type: string, enum: [pending, in_progress, completed, failed, cancelled] }
+          schema: { type: string, enum: [pending, in_progress, completed, failed, cancelled, expired, unknown] }
       responses:
         "200":
           description: Command list
@@ -1550,7 +1550,11 @@ paths:
     get:
       tags: [devices]
       summary: Dequeue next pending command (Pi)
-      description: Atomically marks the oldest pending command `in_progress`. Returns **204** when the queue is empty.
+      description: >-
+        Atomically claims the oldest unexpired pending command. Returns **204** when none is deliverable.
+        A 200 or 204 with `X-Gr33n-Command-Queue: 2` tells the Pi not to execute the legacy pending_command mirror.
+        The updated Pi only uses the mirror after an older queue API confirms it is empty; a missing
+        queue endpoint or failed poll is not permission to run a command.
       security: [{ apiKeyAuth: [] }]
       parameters:
         - { $ref: "#/components/parameters/ID" }
@@ -1566,6 +1570,7 @@ paths:
     post:
       tags: [devices]
       summary: Acknowledge command completion (Pi)
+      description: A claimed or unknown command accepts a late acknowledgement from its device. Repeating the same outcome succeeds without repeating side effects.
       security: [{ apiKeyAuth: [] }]
       parameters:
         - { $ref: "#/components/parameters/ID" }
@@ -1580,11 +1585,13 @@ paths:
             schema: { $ref: "#/components/schemas/DeviceCommandAck" }
       responses:
         "200":
-          description: Updated command row
+          description: Updated command row or the previously recorded matching outcome
           content:
             application/json:
               schema: { $ref: "#/components/schemas/DeviceCommand" }
         "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { description: Command not found for this device }
+        "409": { description: Command state conflicts with the acknowledgement }
 
   # ── Actuators ──────────────────────────────────────────────
 
@@ -9861,7 +9868,7 @@ components:
         farm_id: { type: integer, format: int64 }
         command_type: { type: string, enum: [actuator, pulse, mix_batch] }
         payload: { type: object, additionalProperties: true }
-        status: { type: string, enum: [pending, in_progress, completed, failed, cancelled] }
+        status: { type: string, enum: [pending, in_progress, completed, failed, cancelled, expired, unknown] }
         source: { type: string, enum: [operator, schedule, rule, program, guardian] }
         actuator_id: { type: integer, format: int64, nullable: true }
         program_id: { type: integer, format: int64, nullable: true }

@@ -4,7 +4,7 @@
 //
 //	POST   /devices/{id}/commands           — enqueue (JWT operator or Pi-key; requires farm operate)
 //	GET    /devices/{id}/commands/next      — Pi-key: dequeue head (marks in_progress)
-//	POST   /devices/{id}/commands/{cid}/ack — Pi-key: complete or fail
+//	POST   /devices/{id}/commands/{cid}/ack — Pi-key: complete or fail a command this device claimed
 //	GET    /devices/{id}/commands           — JWT operator: list with optional ?status= filter
 package devicecmd
 
@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	db "gr33n-api/internal/db"
+	"gr33n-api/internal/devicecommand"
 	"gr33n-api/internal/farmauthz"
 	acthandler "gr33n-api/internal/handler/actuator"
 	"gr33n-api/internal/httputil"
@@ -203,7 +205,19 @@ func (h *Handler) Next(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cmd, err := h.q.GetNextDeviceCommand(ctx, deviceID)
+	// The edge client must not run the legacy pending_command mirror: every
+	// command source is queued and terminal states clear that mirror.
+	w.Header().Set(devicecommand.QueueCapabilityHeader, devicecommand.QueueCapabilityValue)
+
+	// Close out undeliverable commands first; the claim below also refuses
+	// anything past its deadline, so a failed sweep cannot cause a stale run.
+	if _, _, err := devicecommand.Reap(ctx, h.q, &deviceID); err != nil {
+		slog.Warn("device command expiry sweep failed", "device_id", deviceID, "err", err)
+	}
+
+	cmd, err := h.q.GetNextDeviceCommand(ctx, db.GetNextDeviceCommandParams{
+		DeviceID: deviceID, TtlSeconds: devicecommand.TTLSeconds(),
+	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			// Queue is empty — 204 No Content so Pi knows to stop polling until next tick.
@@ -264,25 +278,42 @@ func (h *Handler) Ack(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cmd, err := h.q.AckDeviceCommand(ctx, db.AckDeviceCommandParams{
-		ID:     cmdID,
-		Status: body.Status,
-		Result: result,
+		ID:       cmdID,
+		DeviceID: deviceID,
+		Status:   body.Status,
+		Result:   result,
 	})
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			httputil.WriteError(w, http.StatusNotFound, "command not found or already acked")
+		if !errors.Is(err, pgx.ErrNoRows) {
+			httputil.WriteError(w, http.StatusInternalServerError, "failed to ack command")
 			return
 		}
-		httputil.WriteError(w, http.StatusInternalServerError, "failed to ack command")
+		// Not claimed by this device right now. A repeated acknowledgement with
+		// the recorded outcome is a safe replay; anything else is refused
+		// without touching the command.
+		existing, lookupErr := h.q.GetDeviceCommandForDevice(ctx, db.GetDeviceCommandForDeviceParams{
+			ID: cmdID, DeviceID: deviceID,
+		})
+		switch {
+		case errors.Is(lookupErr, pgx.ErrNoRows):
+			httputil.WriteError(w, http.StatusNotFound, "command not found for this device")
+		case lookupErr != nil:
+			httputil.WriteError(w, http.StatusInternalServerError, "failed to ack command")
+		case existing.Status == body.Status:
+			httputil.WriteJSON(w, http.StatusOK, existing)
+		default:
+			httputil.WriteError(w, http.StatusConflict,
+				fmt.Sprintf("command is %s and cannot be acknowledged as %s", existing.Status, body.Status))
+		}
 		return
 	}
 
-	// When a command completes, clear the legacy pending_command mirror so
-	// old Pi clients don't re-execute it, and sync current_state_text so
-	// UI switches (ZoneHardwarePanel, ActuatorCard) reflect what actually ran
-	// — the Pi client never PATCHes /actuators/{id}/state itself.
+	// Any acknowledged outcome ends the command: clear the legacy
+	// pending_command mirror so no client runs it again. Only a completed
+	// command updates current_state_text (ZoneHardwarePanel, ActuatorCard) —
+	// the Pi client never PATCHes /actuators/{id}/state itself.
+	devicecommand.ClearMirror(ctx, h.q, cmd.ID)
 	if body.Status == "completed" {
-		_ = h.q.ClearDevicePendingCommand(ctx, deviceID)
 		h.syncActuatorState(ctx, cmd)
 	}
 	if body.Status == "failed" {
@@ -405,7 +436,7 @@ func (h *Handler) Cancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cmd, err := h.q.CancelDeviceCommand(ctx, cmdID)
+	cmd, err := h.q.CancelDeviceCommand(ctx, db.CancelDeviceCommandParams{ID: cmdID, DeviceID: deviceID})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			httputil.WriteError(w, http.StatusNotFound, "command not found or not pending")
@@ -414,9 +445,7 @@ func (h *Handler) Cancel(w http.ResponseWriter, r *http.Request) {
 		httputil.WriteError(w, http.StatusInternalServerError, "failed to cancel command")
 		return
 	}
-	if cmd.DeviceID != deviceID {
-		httputil.WriteError(w, http.StatusBadRequest, "command does not belong to this device")
-		return
-	}
+	// A cancelled command must not survive in the legacy pending_command mirror.
+	devicecommand.ClearMirror(ctx, h.q, cmd.ID)
 	httputil.WriteJSON(w, http.StatusOK, cmd)
 }

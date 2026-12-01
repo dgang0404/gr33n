@@ -20,6 +20,7 @@ import (
 	"github.com/robfig/cron/v3"
 
 	db "gr33n-api/internal/db"
+	"gr33n-api/internal/devicecommand"
 	acthandler "gr33n-api/internal/handler/actuator"
 )
 
@@ -203,6 +204,12 @@ func (w *Worker) runTick(ctx context.Context) {
 
 	// Phase 114 WS1 — stale heartbeat → offline + alert.
 	w.TickDeviceHealth(ctx)
+
+	// Phase 226 — record undeliverable commands as expired and unacknowledged
+	// ones as unknown, so a reconnecting edge client never replays stale work.
+	if _, _, err := devicecommand.Reap(ctx, w.q, nil); err != nil {
+		slog.Warn("automation worker tick failed", "phase", "device_command_reap", "err", err)
+	}
 
 	// Phase 216 WS2 — dose/circulate/settle/sample/evaluate loop for active
 	// dosing_sessions. Cheap no-op when there are no due sessions (the SQL
@@ -600,6 +607,26 @@ func (w *Worker) executeAction(ctx context.Context, schedule db.Gr33ncoreSchedul
 					DurationSeconds: actionDurationSeconds(action),
 				})
 				if err == nil {
+					// Queue the command like rules and programs do, so it has an
+					// id, an acknowledgement, a deadline and FIFO ordering. The
+					// single-slot mirror alone loses commands that fire together.
+					cmdType := "actuator"
+					if actionDurationSeconds(action) != nil {
+						cmdType = "pulse"
+					}
+					actuatorID := *action.TargetActuatorID
+					if _, qErr := w.q.EnqueueDeviceCommand(ctx, db.EnqueueDeviceCommandParams{
+						DeviceID:    *actuator.DeviceID,
+						FarmID:      actuator.FarmID,
+						CommandType: cmdType,
+						Payload:     pendingJSON,
+						Source:      "schedule",
+						ActuatorID:  &actuatorID,
+						ScheduleID:  &schedID,
+					}); qErr != nil {
+						return fmt.Errorf("action %d: enqueue device command: %w", action.ID, qErr)
+					}
+					// Mirror for pre-39 Pi clients that only read pending_command.
 					_ = w.q.SetDevicePendingCommand(ctx, db.SetDevicePendingCommandParams{
 						ID:      *actuator.DeviceID,
 						Column2: pendingJSON,

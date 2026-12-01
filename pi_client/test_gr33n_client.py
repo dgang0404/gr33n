@@ -56,6 +56,41 @@ class TestShouldDrainDevice(unittest.TestCase):
         self.assertFalse(client.should_drain_device({'id': 1}, set(), None))
 
 
+class TestQueueFallback(unittest.TestCase):
+    def test_schedule_poll_does_not_execute_stale_mirror(self):
+        pi = client.Gr33nPiClient.__new__(client.Gr33nPiClient)
+        pi.cfg = {"device_id": 7, "schedule_poll_interval_seconds": 0}
+        pi._hw_lock = threading.Lock()
+        pi._stop = MagicMock()
+        pi._stop.is_set.side_effect = [False, True]
+        actuator = MagicMock(device_id=7, actuator_id=3)
+        pi._actuators = {3: actuator}
+        pi.api = client.Gr33nApiClient("http://unused", 1)
+        device = {"id": 7, "config": {"pending_command": {"actuator_id": 3, "command": "on"}}}
+        with patch.object(pi, "_poll_config_version"), \
+             patch.object(pi.api, "is_reachable", return_value=True), \
+             patch.object(pi.api, "get_devices", return_value=[device]), \
+             patch.object(pi.api._s, "get", return_value=MagicMock(
+                 status_code=204, headers={"X-Gr33n-Command-Queue": "2"})) as poll:
+            pi._schedule_loop()
+        poll.assert_called_once()
+        actuator.execute.assert_not_called()
+
+    def test_only_confirmed_empty_legacy_queue_allows_mirror(self):
+        api = client.Gr33nApiClient("http://unused", 1)
+        with patch.object(api._s, "get") as get:
+            for status, headers, allowed in [
+                (503, {}, False),
+                (204, {}, True),
+                (503, {}, False),
+                (204, {"X-Gr33n-Command-Queue": "2"}, False),
+                (204, {}, False),
+            ]:
+                get.return_value = MagicMock(status_code=status, headers=headers)
+                self.assertIsNone(api.get_next_command(7))
+                self.assertEqual(api.legacy_fallback_allowed(7), allowed)
+
+
 class TestDeviceConfigDecode(unittest.TestCase):
     """gr33n_client._device_config_dict matches Go JSON encoding of []byte config."""
 

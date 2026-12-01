@@ -5,10 +5,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	db "gr33n-api/internal/db"
 )
 
 // TestPhase39CommandQueueEnqueueNextAck covers the full happy path:
@@ -174,6 +178,71 @@ func TestPhase39CommandQueueEmptyReturns204(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("expected 204 for empty queue; got %d", resp.StatusCode)
+	}
+	if got := resp.Header.Get("X-Gr33n-Command-Queue"); got != "2" {
+		t.Fatalf("queue capability on empty poll = %q", got)
+	}
+}
+
+func TestPhase226DeviceCommandDeadlines(t *testing.T) {
+	ctx := context.Background()
+	tx, err := testPool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	q := db.New(tx)
+	var deviceID, stale, fresh int64
+	if err := tx.QueryRow(ctx, `INSERT INTO gr33ncore.devices
+		(farm_id,zone_id,name,device_uid,device_type,status,config)
+		VALUES (1,1,'deadline test',$1,'edge_gateway','online','{"pending_command":{"command":"off"}}')
+		RETURNING id`, fmt.Sprintf("ph226_%d", time.Now().UnixNano())).Scan(&deviceID); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		age int
+		id  *int64
+	}{{120, &stale}, {0, &fresh}} {
+		if err := tx.QueryRow(ctx, `INSERT INTO gr33ncore.device_commands
+			(device_id,farm_id,command_type,payload,created_at)
+			VALUES ($1,1,'actuator','{"command":"off"}',now()-make_interval(secs => $2))
+			RETURNING id`, deviceID, row.age).Scan(row.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claim, err := q.GetNextDeviceCommand(ctx, db.GetNextDeviceCommandParams{DeviceID: deviceID, TtlSeconds: 60})
+	if err != nil || claim.ID != fresh {
+		t.Fatalf("claim = %d, want fresh %d: %v", claim.ID, fresh, err)
+	}
+	rows, err := q.ExpireStaleDeviceCommands(ctx, db.ExpireStaleDeviceCommandsParams{DeviceID: &deviceID, TtlSeconds: 60})
+	if err != nil || len(rows) != 1 || rows[0].ID != stale || rows[0].Status != "expired" {
+		t.Fatalf("unexpected expiry: %+v, %v", rows, err)
+	}
+	if err := q.ClearTerminalCommandMirror(ctx, stale); err != nil {
+		t.Fatal(err)
+	}
+	var mirrorPresent bool
+	if err := tx.QueryRow(ctx, `SELECT config ? 'pending_command' FROM gr33ncore.devices WHERE id=$1`, deviceID).Scan(&mirrorPresent); err != nil || !mirrorPresent {
+		t.Fatalf("newer identical command lost its mirror: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE gr33ncore.device_commands SET started_at=now()-interval '2 minutes' WHERE id=$1`, fresh); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.MarkUnacknowledgedDeviceCommandsUnknown(ctx, 60); err != nil {
+		t.Fatal(err)
+	}
+	unresolved, err := q.GetDeviceCommandForDevice(ctx, db.GetDeviceCommandForDeviceParams{ID: fresh, DeviceID: deviceID})
+	if err != nil || unresolved.Status != "unknown" {
+		t.Fatalf("unresolved status = %q: %v", unresolved.Status, err)
+	}
+	ack := db.AckDeviceCommandParams{ID: fresh, DeviceID: deviceID + 1, Status: "completed", Result: []byte(`{}`)}
+	if _, err := q.AckDeviceCommand(ctx, ack); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("wrong-device ack: %v", err)
+	}
+	ack.DeviceID = deviceID
+	resolved, err := q.AckDeviceCommand(ctx, ack)
+	if err != nil || resolved.Status != "completed" {
+		t.Fatalf("late ack = %q: %v", resolved.Status, err)
 	}
 }
 

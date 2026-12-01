@@ -12,20 +12,29 @@ import (
 
 const ackDeviceCommand = `-- name: AckDeviceCommand :one
 UPDATE gr33ncore.device_commands
-SET status = $2, completed_at = NOW(), result = $3
-WHERE id = $1
+SET status = $1, completed_at = NOW(), result = $2
+WHERE id = $3
+  AND device_id = $4
+  AND status IN ('in_progress', 'unknown')
 RETURNING id, device_id, farm_id, command_type, payload, status, source, actuator_id, schedule_id, rule_id, program_id, created_at, started_at, completed_at, result
 `
 
 type AckDeviceCommandParams struct {
-	ID     int64  `db:"id" json:"id"`
-	Status string `db:"status" json:"status"`
-	Result []byte `db:"result" json:"result"`
+	Status   string `db:"status" json:"status"`
+	Result   []byte `db:"result" json:"result"`
+	ID       int64  `db:"id" json:"id"`
+	DeviceID int64  `db:"device_id" json:"device_id"`
 }
 
-// Pi-key: marks a command completed or failed and records the result payload.
+// Edge client: records the outcome of a command it claimed. Scoped to the
+// claiming device; only a claimed (or unresolved) command can be acknowledged.
 func (q *Queries) AckDeviceCommand(ctx context.Context, arg AckDeviceCommandParams) (Gr33ncoreDeviceCommand, error) {
-	row := q.db.QueryRow(ctx, ackDeviceCommand, arg.ID, arg.Status, arg.Result)
+	row := q.db.QueryRow(ctx, ackDeviceCommand,
+		arg.Status,
+		arg.Result,
+		arg.ID,
+		arg.DeviceID,
+	)
 	var i Gr33ncoreDeviceCommand
 	err := row.Scan(
 		&i.ID,
@@ -50,13 +59,19 @@ func (q *Queries) AckDeviceCommand(ctx context.Context, arg AckDeviceCommandPara
 const cancelDeviceCommand = `-- name: CancelDeviceCommand :one
 UPDATE gr33ncore.device_commands
 SET status = 'cancelled', completed_at = NOW()
-WHERE id = $1 AND status = 'pending'
+WHERE id = $1 AND device_id = $2 AND status = 'pending'
 RETURNING id, device_id, farm_id, command_type, payload, status, source, actuator_id, schedule_id, rule_id, program_id, created_at, started_at, completed_at, result
 `
 
-// Cancel a pending command (operator or worker safety valve).
-func (q *Queries) CancelDeviceCommand(ctx context.Context, id int64) (Gr33ncoreDeviceCommand, error) {
-	row := q.db.QueryRow(ctx, cancelDeviceCommand, id)
+type CancelDeviceCommandParams struct {
+	ID       int64 `db:"id" json:"id"`
+	DeviceID int64 `db:"device_id" json:"device_id"`
+}
+
+// Cancel a pending command (operator or worker safety valve). Scoped to the
+// device so a command id from another device or farm is never touched.
+func (q *Queries) CancelDeviceCommand(ctx context.Context, arg CancelDeviceCommandParams) (Gr33ncoreDeviceCommand, error) {
+	row := q.db.QueryRow(ctx, cancelDeviceCommand, arg.ID, arg.DeviceID)
 	var i Gr33ncoreDeviceCommand
 	err := row.Scan(
 		&i.ID,
@@ -76,6 +91,25 @@ func (q *Queries) CancelDeviceCommand(ctx context.Context, id int64) (Gr33ncoreD
 		&i.Result,
 	)
 	return i, err
+}
+
+const clearTerminalCommandMirror = `-- name: ClearTerminalCommandMirror :exec
+UPDATE gr33ncore.devices d
+SET config = d.config - 'pending_command', updated_at = NOW()
+FROM gr33ncore.device_commands c
+WHERE c.id = $1 AND d.id = c.device_id
+  AND d.config->'pending_command' = c.payload
+  AND NOT EXISTS (
+    SELECT 1 FROM gr33ncore.device_commands newer
+    WHERE newer.device_id = d.id AND newer.id > c.id
+      AND newer.payload = c.payload AND newer.status IN ('pending', 'in_progress')
+  )
+`
+
+// The single legacy slot may already belong to a newer command.
+func (q *Queries) ClearTerminalCommandMirror(ctx context.Context, commandID int64) error {
+	_, err := q.db.Exec(ctx, clearTerminalCommandMirror, commandID)
+	return err
 }
 
 const countPendingCommandsByDevice = `-- name: CountPendingCommandsByDevice :one
@@ -182,23 +216,117 @@ func (q *Queries) EnqueueDeviceCommand(ctx context.Context, arg EnqueueDeviceCom
 	return i, err
 }
 
+const expireStaleDeviceCommands = `-- name: ExpireStaleDeviceCommands :many
+UPDATE gr33ncore.device_commands
+SET status = 'expired', completed_at = NOW(),
+    result = jsonb_build_object('reason', 'not_delivered_before_deadline')
+WHERE status = 'pending'
+  AND ($1::bigint IS NULL OR device_id = $1::bigint)
+  AND created_at < NOW() - make_interval(secs => $2::bigint)
+RETURNING id, device_id, farm_id, command_type, payload, status, source, actuator_id, schedule_id, rule_id, program_id, created_at, started_at, completed_at, result
+`
+
+type ExpireStaleDeviceCommandsParams struct {
+	DeviceID   *int64 `db:"device_id" json:"device_id"`
+	TtlSeconds int64  `db:"ttl_seconds" json:"ttl_seconds"`
+}
+
+// Marks undelivered commands past their deadline as expired. They were never
+// handed to an edge client, so they did not run. Pass NULL to cover all devices.
+func (q *Queries) ExpireStaleDeviceCommands(ctx context.Context, arg ExpireStaleDeviceCommandsParams) ([]Gr33ncoreDeviceCommand, error) {
+	rows, err := q.db.Query(ctx, expireStaleDeviceCommands, arg.DeviceID, arg.TtlSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Gr33ncoreDeviceCommand{}
+	for rows.Next() {
+		var i Gr33ncoreDeviceCommand
+		if err := rows.Scan(
+			&i.ID,
+			&i.DeviceID,
+			&i.FarmID,
+			&i.CommandType,
+			&i.Payload,
+			&i.Status,
+			&i.Source,
+			&i.ActuatorID,
+			&i.ScheduleID,
+			&i.RuleID,
+			&i.ProgramID,
+			&i.CreatedAt,
+			&i.StartedAt,
+			&i.CompletedAt,
+			&i.Result,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getDeviceCommandForDevice = `-- name: GetDeviceCommandForDevice :one
+SELECT id, device_id, farm_id, command_type, payload, status, source, actuator_id, schedule_id, rule_id, program_id, created_at, started_at, completed_at, result FROM gr33ncore.device_commands
+WHERE id = $1 AND device_id = $2
+`
+
+type GetDeviceCommandForDeviceParams struct {
+	ID       int64 `db:"id" json:"id"`
+	DeviceID int64 `db:"device_id" json:"device_id"`
+}
+
+func (q *Queries) GetDeviceCommandForDevice(ctx context.Context, arg GetDeviceCommandForDeviceParams) (Gr33ncoreDeviceCommand, error) {
+	row := q.db.QueryRow(ctx, getDeviceCommandForDevice, arg.ID, arg.DeviceID)
+	var i Gr33ncoreDeviceCommand
+	err := row.Scan(
+		&i.ID,
+		&i.DeviceID,
+		&i.FarmID,
+		&i.CommandType,
+		&i.Payload,
+		&i.Status,
+		&i.Source,
+		&i.ActuatorID,
+		&i.ScheduleID,
+		&i.RuleID,
+		&i.ProgramID,
+		&i.CreatedAt,
+		&i.StartedAt,
+		&i.CompletedAt,
+		&i.Result,
+	)
+	return i, err
+}
+
 const getNextDeviceCommand = `-- name: GetNextDeviceCommand :one
 UPDATE gr33ncore.device_commands
 SET status = 'in_progress', started_at = NOW()
 WHERE id = (
     SELECT q.id FROM gr33ncore.device_commands q
     WHERE q.device_id = $1 AND q.status = 'pending'
-    ORDER BY q.created_at ASC
+      AND ($2::bigint <= 0
+           OR q.created_at >= NOW() - make_interval(secs => $2::bigint))
+    ORDER BY q.created_at ASC, q.id ASC
     LIMIT 1
     FOR UPDATE SKIP LOCKED
 )
 RETURNING id, device_id, farm_id, command_type, payload, status, source, actuator_id, schedule_id, rule_id, program_id, created_at, started_at, completed_at, result
 `
 
-// Returns the oldest pending command for a device and marks it in_progress atomically.
-// Pi-key path: Pi calls this, gets one command, executes, then calls AckDeviceCommand.
-func (q *Queries) GetNextDeviceCommand(ctx context.Context, deviceID int64) (Gr33ncoreDeviceCommand, error) {
-	row := q.db.QueryRow(ctx, getNextDeviceCommand, deviceID)
+type GetNextDeviceCommandParams struct {
+	DeviceID   int64 `db:"device_id" json:"device_id"`
+	TtlSeconds int64 `db:"ttl_seconds" json:"ttl_seconds"`
+}
+
+// Returns the oldest deliverable pending command for a device and marks it
+// in_progress atomically. A command older than ttl_seconds is never delivered
+// (0 disables the deadline); ExpireStaleDeviceCommands records it as expired.
+func (q *Queries) GetNextDeviceCommand(ctx context.Context, arg GetNextDeviceCommandParams) (Gr33ncoreDeviceCommand, error) {
+	row := q.db.QueryRow(ctx, getNextDeviceCommand, arg.DeviceID, arg.TtlSeconds)
 	var i Gr33ncoreDeviceCommand
 	err := row.Scan(
 		&i.ID,
@@ -287,6 +415,53 @@ type ListDeviceCommandsByFarmParams struct {
 // List all commands for a farm for dashboard / ops view.
 func (q *Queries) ListDeviceCommandsByFarm(ctx context.Context, arg ListDeviceCommandsByFarmParams) ([]Gr33ncoreDeviceCommand, error) {
 	rows, err := q.db.Query(ctx, listDeviceCommandsByFarm, arg.FarmID, arg.Column2)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Gr33ncoreDeviceCommand{}
+	for rows.Next() {
+		var i Gr33ncoreDeviceCommand
+		if err := rows.Scan(
+			&i.ID,
+			&i.DeviceID,
+			&i.FarmID,
+			&i.CommandType,
+			&i.Payload,
+			&i.Status,
+			&i.Source,
+			&i.ActuatorID,
+			&i.ScheduleID,
+			&i.RuleID,
+			&i.ProgramID,
+			&i.CreatedAt,
+			&i.StartedAt,
+			&i.CompletedAt,
+			&i.Result,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const markUnacknowledgedDeviceCommandsUnknown = `-- name: MarkUnacknowledgedDeviceCommandsUnknown :many
+UPDATE gr33ncore.device_commands
+SET status = 'unknown', completed_at = NOW(),
+    result = jsonb_build_object('reason', 'claimed_without_acknowledgement')
+WHERE status = 'in_progress'
+  AND started_at < NOW() - make_interval(secs => $1::bigint)
+RETURNING id, device_id, farm_id, command_type, payload, status, source, actuator_id, schedule_id, rule_id, program_id, created_at, started_at, completed_at, result
+`
+
+// A claimed command with no acknowledgement has an uncertain outcome: it may
+// have run. It is never re-queued; a late acknowledgement can still resolve it.
+func (q *Queries) MarkUnacknowledgedDeviceCommandsUnknown(ctx context.Context, timeoutSeconds int64) ([]Gr33ncoreDeviceCommand, error) {
+	rows, err := q.db.Query(ctx, markUnacknowledgedDeviceCommandsUnknown, timeoutSeconds)
 	if err != nil {
 		return nil, err
 	}

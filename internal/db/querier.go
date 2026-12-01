@@ -14,7 +14,8 @@ import (
 
 type Querier interface {
 	AbortDosingSession(ctx context.Context, arg AbortDosingSessionParams) (Gr33nfertigationDosingSession, error)
-	// Pi-key: marks a command completed or failed and records the result payload.
+	// Edge client: records the outcome of a command it claimed. Scoped to the
+	// claiming device; only a claimed (or unresolved) command can be acknowledged.
 	AckDeviceCommand(ctx context.Context, arg AckDeviceCommandParams) (Gr33ncoreDeviceCommand, error)
 	AddFarmMember(ctx context.Context, arg AddFarmMemberParams) (Gr33ncoreFarmMembership, error)
 	AddRecipeComponent(ctx context.Context, arg AddRecipeComponentParams) error
@@ -24,11 +25,14 @@ type Querier interface {
 	ArchiveAnimalGroup(ctx context.Context, arg ArchiveAnimalGroupParams) (Gr33nanimalsAnimalGroup, error)
 	AvgGroundedPromptTokensRecentByFarm(ctx context.Context, farmID *int64) (AvgGroundedPromptTokensRecentByFarmRow, error)
 	BumpDeviceConfigVersion(ctx context.Context, id int64) (Gr33ncoreDevice, error)
-	// Cancel a pending command (operator or worker safety valve).
-	CancelDeviceCommand(ctx context.Context, id int64) (Gr33ncoreDeviceCommand, error)
+	// Cancel a pending command (operator or worker safety valve). Scoped to the
+	// device so a command id from another device or farm is never touched.
+	CancelDeviceCommand(ctx context.Context, arg CancelDeviceCommandParams) (Gr33ncoreDeviceCommand, error)
 	ClearDevicePendingCommand(ctx context.Context, id int64) error
 	ClearFarmLayoutBackgroundAttachment(ctx context.Context, arg ClearFarmLayoutBackgroundAttachmentParams) (Gr33ncoreFarm, error)
 	ClearSensorAlertBreachStart(ctx context.Context, id int64) error
+	// The single legacy slot may already belong to a newer command.
+	ClearTerminalCommandMirror(ctx context.Context, commandID int64) error
 	// Phase 20.9 WS1 — stops a running timer. Rate is captured at close
 	// time, not start, so a rate change mid-shift applies to the rest of
 	// the shift, not retroactively.
@@ -210,6 +214,9 @@ type Querier interface {
 	// counter/sum, and update the fouled-sensor counter (no_improvement_cycles is
 	// computed by the caller since it depends on the previous average).
 	EvaluateDosingSessionCycle(ctx context.Context, arg EvaluateDosingSessionCycleParams) (Gr33nfertigationDosingSession, error)
+	// Marks undelivered commands past their deadline as expired. They were never
+	// handed to an edge client, so they did not run. Pass NULL to cover all devices.
+	ExpireStaleDeviceCommands(ctx context.Context, arg ExpireStaleDeviceCommandsParams) ([]Gr33ncoreDeviceCommand, error)
 	ExpireStaleGuardianProposals(ctx context.Context) error
 	FarmModuleIsEnabled(ctx context.Context, arg FarmModuleIsEnabledParams) (bool, error)
 	// Returns the newest summary whose topics overlap any of the requested tags.
@@ -278,6 +285,7 @@ type Querier interface {
 	GetCropProfileStage(ctx context.Context, arg GetCropProfileStageParams) (Gr33ncropsCropProfileStage, error)
 	GetDeviceByID(ctx context.Context, id int64) (Gr33ncoreDevice, error)
 	GetDeviceByUID(ctx context.Context, deviceUid *string) (Gr33ncoreDevice, error)
+	GetDeviceCommandForDevice(ctx context.Context, arg GetDeviceCommandForDeviceParams) (Gr33ncoreDeviceCommand, error)
 	GetDosingSessionByID(ctx context.Context, id int64) (Gr33nfertigationDosingSession, error)
 	GetDosingSessionByMixingEventID(ctx context.Context, mixingEventID int64) (Gr33nfertigationDosingSession, error)
 	// Phase 39 WS2 — needed by the mix dose calculator to read target EC bounds.
@@ -354,9 +362,10 @@ type Querier interface {
 	// Phase 109 — platform catalog version bump detection + farm admin notifications.
 	GetMaxCropCatalogVersion(ctx context.Context) (int32, error)
 	GetMixingEventByID(ctx context.Context, id int64) (Gr33nfertigationMixingEvent, error)
-	// Returns the oldest pending command for a device and marks it in_progress atomically.
-	// Pi-key path: Pi calls this, gets one command, executes, then calls AckDeviceCommand.
-	GetNextDeviceCommand(ctx context.Context, deviceID int64) (Gr33ncoreDeviceCommand, error)
+	// Returns the oldest deliverable pending command for a device and marks it
+	// in_progress atomically. A command older than ttl_seconds is never delivered
+	// (0 disables the deadline); ExpireStaleDeviceCommands records it as expired.
+	GetNextDeviceCommand(ctx context.Context, arg GetNextDeviceCommandParams) (Gr33ncoreDeviceCommand, error)
 	GetNotificationTemplateByID(ctx context.Context, id int64) (Gr33ncoreNotificationTemplate, error)
 	// Phase 20.9 WS1 — timer stop path. At most one open (ended_at IS NULL)
 	// row per (task, user) is expected; the handler is the only writer.
@@ -696,6 +705,9 @@ type Querier interface {
 	MarkRegistrationInviteUsed(ctx context.Context, arg MarkRegistrationInviteUsedParams) (int64, error)
 	MarkScheduleTriggered(ctx context.Context, arg MarkScheduleTriggeredParams) (Gr33ncoreSchedule, error)
 	MarkStaleDevicesOffline(ctx context.Context, dollar_1 int64) ([]MarkStaleDevicesOfflineRow, error)
+	// A claimed command with no acknowledgement has an uncertain outcome: it may
+	// have run. It is never re-queued; a late acknowledgement can still resolve it.
+	MarkUnacknowledgedDeviceCommandsUnknown(ctx context.Context, timeoutSeconds int64) ([]Gr33ncoreDeviceCommand, error)
 	MergeFarmMetaData(ctx context.Context, arg MergeFarmMetaDataParams) (Gr33ncoreFarm, error)
 	// Running SUM over surviving rows. Called by handler after INSERT/DELETE.
 	RecalcTaskTimeSpentMinutes(ctx context.Context, taskID int64) error

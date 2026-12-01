@@ -520,7 +520,7 @@ CREATE TABLE IF NOT EXISTS gr33ncore.device_commands (
     command_type    TEXT NOT NULL CHECK (command_type IN ('actuator', 'pulse', 'mix_batch')),
     payload         JSONB NOT NULL DEFAULT '{}',
     status          TEXT NOT NULL DEFAULT 'pending'
-                        CHECK (status IN ('pending', 'in_progress', 'completed', 'failed', 'cancelled')),
+                        CHECK (status IN ('pending', 'in_progress', 'completed', 'failed', 'cancelled', 'expired', 'unknown')),
     source          TEXT NOT NULL DEFAULT 'operator'
                         CHECK (source IN ('operator', 'schedule', 'rule', 'program', 'guardian')),
     actuator_id     BIGINT,
@@ -537,6 +537,9 @@ CREATE INDEX IF NOT EXISTS device_commands_device_pending
     WHERE status = 'pending';
 CREATE INDEX IF NOT EXISTS device_commands_farm
     ON gr33ncore.device_commands (farm_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS device_commands_in_progress
+    ON gr33ncore.device_commands (started_at)
+    WHERE status = 'in_progress';
 
 -- Phase 57 WS1 — per-device Pi API keys.
 CREATE TABLE IF NOT EXISTS gr33ncore.device_api_keys (

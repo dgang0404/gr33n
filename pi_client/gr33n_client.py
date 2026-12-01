@@ -521,6 +521,14 @@ class Gr33nApiClient:
         if cred:
             self._s.headers[header] = cred
         self._s.headers['Content-Type'] = 'application/json'
+        # Device ids whose server queues every command and clears the legacy
+        # pending_command mirror on cancel/failure/expiry. For those devices
+        # the mirror must never be executed as a fallback.
+        self._queue_authoritative = set()
+        self._legacy_queue_empty = set()
+
+    def legacy_fallback_allowed(self, device_id: int) -> bool:
+        return device_id in self._legacy_queue_empty
 
     def is_reachable(self) -> bool:
         try:
@@ -658,12 +666,18 @@ class Gr33nApiClient:
 
         Returns the command dict on 200, None on 204 (empty queue) or error.
         """
+        self._legacy_queue_empty.discard(device_id)
         try:
             r = self._s.get(f'{self.base_url}/devices/{device_id}/commands/next',
                             timeout=self.timeout)
+            version = r.headers.get('X-Gr33n-Command-Queue')
+            if r.status_code in (200, 204) and version not in (None, '1'):
+                self._queue_authoritative.add(device_id)
             if r.status_code == 200:
                 return r.json()
             if r.status_code == 204:
+                if device_id not in self._queue_authoritative:
+                    self._legacy_queue_empty.add(device_id)
                 return None
             log.warning('get_next_command status=%s device=%s', r.status_code, device_id)
         except requests.RequestException as exc:
@@ -1761,11 +1775,15 @@ class Gr33nPiClient:
                 processed = self._drain_queue(did, actuators)
                 if processed > 0:
                     continue  # queue drained; skip legacy pending_command for this device
+                if not self.api.legacy_fallback_allowed(did):
+                    # The mirror may still hold a cancelled, failed or expired
+                    # command. The queue is the only source of truth here.
+                    continue
 
                 # ── Legacy fallback: pending_command on devices.config ────────
-                # Pre-39 Pi clients used this slot. Keep reading it so old
-                # deployments upgrading to 39 don't lose in-flight commands on
-                # the first poll after upgrade. Remove in a future release.
+                # Only for an older API that does not queue every command
+                # source. Pre-39 Pi clients used this slot; it has no command
+                # id, acknowledgement, cancellation or deadline.
                 config = _device_config_dict(device.get('config'))
                 pending = config.get('pending_command')
                 if not pending:
