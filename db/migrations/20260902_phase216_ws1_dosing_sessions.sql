@@ -2,9 +2,15 @@
 -- Tracks the in-progress "dose → circulate → settle → sample → evaluate" loop;
 -- the parent mixing_event stays the append-once finished record.
 
-CREATE TYPE gr33nfertigation.dosing_session_status_enum AS ENUM (
-    'idle', 'circulating', 'settling', 'sampling', 'evaluating', 'dosing', 'done', 'aborted'
-);
+DO $$
+BEGIN
+    CREATE TYPE gr33nfertigation.dosing_session_status_enum AS ENUM (
+        'idle', 'circulating', 'settling', 'sampling', 'evaluating', 'dosing', 'done', 'aborted'
+    );
+EXCEPTION
+    WHEN duplicate_object THEN NULL;
+END
+$$;
 
 CREATE TABLE IF NOT EXISTS gr33nfertigation.dosing_sessions (
     id                            BIGSERIAL PRIMARY KEY,
@@ -32,6 +38,7 @@ CREATE TABLE IF NOT EXISTS gr33nfertigation.dosing_sessions (
     created_at                    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at                    TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+DROP TRIGGER IF EXISTS trg_dosing_sessions_updated_at ON gr33nfertigation.dosing_sessions;
 CREATE TRIGGER trg_dosing_sessions_updated_at
     BEFORE UPDATE ON gr33nfertigation.dosing_sessions
     FOR EACH ROW EXECUTE FUNCTION gr33ncore.set_updated_at();
